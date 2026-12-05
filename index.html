@@ -107,7 +107,11 @@
   #strip .th img { height: 100%; display: block; }
   #strip .th.blur { border-color: var(--warn); }
   .shutterrow { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; position: relative; }
-  #modeBtn { justify-self: start; border: 1px solid var(--line); background: var(--panel); border-radius: 12px;
+  /* 左下: 画像から送る（上）と撮り方の切り替え（下）。上の段は狭いので、こちらに置く */
+  .leftcol { justify-self: start; display: flex; flex-direction: column; align-items: stretch; gap: 4px; }
+  #pickBtn { font-size: 12px; line-height: 1.3; color: var(--text); background: var(--panel); border: 1px solid var(--line);
+    border-radius: 999px; padding: 4px 8px; white-space: nowrap; }
+  #modeBtn { border: 1px solid var(--line); background: var(--panel); border-radius: 12px;
     padding: 8px 12px; font-size: 13px; line-height: 1.3; text-align: center; min-width: 76px; }
   #modeBtn b { display: block; font-size: 15px; }
   #modeBtn.burst { background: var(--warn); border-color: var(--warn); color: #111; }
@@ -217,7 +221,11 @@
 
   <footer>
     <div class="shutterrow">
-      <button id="modeBtn" type="button"><b>1枚ずつ</b>連続にする</button>
+      <div class="leftcol">
+        <button id="pickBtn" type="button" title="スマホに保存してある画像を選んで送る">画像から送る</button>
+        <button id="modeBtn" type="button"><b>1枚ずつ</b>連続にする</button>
+      </div>
+      <input id="pickInput" type="file" accept="image/*" multiple hidden>
       <button id="shutter" type="button" aria-label="撮る" disabled></button>
       <button id="batchBtn" type="button" hidden><b id="batchCount">0</b>確認する</button>
       <span id="ver"></span>
@@ -281,7 +289,7 @@
 
 /* ============ 設定 ============ */
 const CONFIG = {
-  VERSION: '0.4.1',
+  VERSION: '0.4.2',
   // Google Cloud（プロジェクト data-chokko-camera）の OAuth クライアントID。秘密の値ではない
   CLIENT_ID: '73917303414-3d4rbe7ifl904r77kv79lq1csa7smura.apps.googleusercontent.com',
   SCOPE: 'https://www.googleapis.com/auth/drive.file',
@@ -308,15 +316,15 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function withTimeout(p, ms) {
   return Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms))]);
 }
-// 日本時間で YYYY-MM-DD_HHMMSS.jpg。同じ秒に2枚あれば _2 を付ける
+// 日本時間で YYYY-MM-DD_HHMMSS.jpg（ext で拡張子を変えられる）。同じ秒に2枚あれば _2 を付ける
 const usedNames = new Set();
-function fileNameFor(date) {
+function fileNameFor(date, ext = 'jpg') {
   const j = new Date(date.getTime() + 9 * 3600 * 1000);
   const p = (n) => String(n).padStart(2, '0');
   const base = `${j.getUTCFullYear()}-${p(j.getUTCMonth() + 1)}-${p(j.getUTCDate())}_` +
                `${p(j.getUTCHours())}${p(j.getUTCMinutes())}${p(j.getUTCSeconds())}`;
-  let name = base + '.jpg';
-  for (let i = 2; usedNames.has(name); i++) name = `${base}_${i}.jpg`;
+  let name = `${base}.${ext}`;
+  for (let i = 2; usedNames.has(name); i++) name = `${base}_${i}.${ext}`;
   usedNames.add(name);
   return name;
 }
@@ -559,12 +567,14 @@ async function addFolder(name) {
   if (!CONFIG.DESTS.includes(name) && !custom.includes(name)) { custom.push(name); store.set(KEY.custom, custom); }
   return f.sub[name];
 }
-async function uploadJpeg(blob, name, folderId) {
+// 画像を送る（種類は画像のとおり。撮った写真は JPEG）
+async function uploadImage(blob, name, folderId) {
   const boundary = 'dcc' + Math.random().toString(36).slice(2);
-  const meta = { name, parents: [folderId], mimeType: 'image/jpeg' };
+  const type = blob.type || 'image/jpeg';
+  const meta = { name, parents: [folderId], mimeType: type };
   const body = new Blob([
     `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n`,
-    `--${boundary}\r\nContent-Type: image/jpeg\r\n\r\n`, blob, `\r\n--${boundary}--`,
+    `--${boundary}\r\nContent-Type: ${type}\r\n\r\n`, blob, `\r\n--${boundary}--`,
   ]);
   return api('/upload/drive/v3/files?uploadType=multipart&fields=id,name', {
     method: 'POST', headers: { 'Content-Type': `multipart/related; boundary=${boundary}` }, body,
@@ -621,11 +631,11 @@ async function sendItem(it) {
   try {
     if (!it.blob) it.blob = await it.blobP;   // 撮影がまだなら、できあがるのを待つ
     try {
-      await uploadJpeg(it.blob, it.name, await addFolder(it.dest));
+      await uploadImage(it.blob, it.name, await addFolder(it.dest));
     } catch (e) {
       if (!(e instanceof ApiError && e.status === 404)) throw e;
       await ensureFolders(true);   // フォルダが消されていたら作り直して1回だけやり直す
-      await uploadJpeg(it.blob, it.name, await addFolder(it.dest));
+      await uploadImage(it.blob, it.name, await addFolder(it.dest));
     }
     it.state = 'done'; it.blob = null; it.blobP = null;
     renderQueue();
@@ -951,7 +961,7 @@ function renderBatch() {
   updateShutter();
   // まとめて確認の画面
   if ($('batch').hidden) return;
-  $('batchTitle').textContent = `撮った写真 ${batch.length}枚`;
+  $('batchTitle').textContent = `${batch.some((b) => b.picked) ? '送る写真' : '撮った写真'} ${batch.length}枚`;
   $('batchDest').textContent = dest;
   $('batchSend').textContent = `まとめて送る（${batch.length}枚）`;
   $('batchSend').disabled = batch.length === 0;
@@ -1009,6 +1019,40 @@ function onViewerUp(ev) {
   swipe = null;
   if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy)) stepViewer(dx < 0 ? 1 : -1);   // 左へ払うと次の写真
 }
+/* --- スマホに保存してある画像を選んで送る（連続モードの列に入れて、まとめて確認の画面で送る） --- */
+// この種類で 5MB 未満なら、そのまま送る（拡張子もそのまま）。それ以外は JPEG にする
+const PASS_TYPES = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif' };
+function pickClicked() { $('pickInput').value = ''; $('pickInput').click(); }
+function onPicked() {
+  const files = Array.from($('pickInput').files || []);
+  $('pickInput').value = '';
+  if (!files.length) return;
+  const room = CONFIG.MAX_BATCH - batch.length;
+  if (room <= 0) { showNote(CONFIG.MAX_BATCH + '枚までです。［確認する］から送ってから選んでください'); return; }
+  if (files.length > room) showNote(`${CONFIG.MAX_BATCH}枚までです。${files.length - room}枚は入れませんでした`);
+  for (const f of files.slice(0, room)) addPicked(f);
+  openBatch();
+}
+function addPicked(f) {
+  const asIs = !!PASS_TYPES[f.type] && f.size <= CONFIG.MAX_BYTES;
+  const at = new Date(f.lastModified || Date.now());   // 画像の保存日時で名前を付ける
+  const b = { id: ++seq, name: fileNameFor(at, asIs ? PASS_TYPES[f.type] : 'jpg'), blob: null, url: null, thumb: null, blur: null, picked: true };
+  b.blobP = (async () => {
+    let bmp;
+    try { bmp = await createImageBitmap(f); } catch { throw new Error(`「${f.name}」は画像として読めませんでした`); }
+    try {
+      const c = document.createElement('canvas');   // 下の列に並べる小さい絵
+      const s = Math.min(1, 240 / bmp.width);
+      c.width = Math.round(bmp.width * s); c.height = Math.round(bmp.height * s);
+      c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+      b.thumb = c.toDataURL('image/jpeg', 0.7);
+      return asIs ? f : await encodeJpeg(bmp, bmp.width, bmp.height, false);
+    } finally { bmp.close && bmp.close(); }
+  })().then((blob) => { b.blob = blob; renderBatch(); return blob; });
+  b.blobP.catch((e) => { removeFromBatch(b); showNote(e.message); });
+  batch.push(b);
+  renderBatch();
+}
 function sendBatch() {
   if (!batch.length) return;
   const items = batch.splice(0, batch.length);
@@ -1031,6 +1075,8 @@ function boot() {
   $('account').onclick = loginClicked;
   $('loginBtn').onclick = loginClicked;
   $('openFolder').onclick = openFolderClicked;
+  $('pickBtn').onclick = pickClicked;
+  $('pickInput').addEventListener('change', onPicked);
   $('shutter').onclick = onShutter;
   $('modeBtn').onclick = toggleMode;
   $('batchBtn').onclick = openBatch;
