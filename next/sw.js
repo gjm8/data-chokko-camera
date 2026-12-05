@@ -8,7 +8,7 @@ const FILES = [
   'js/templates.js', 'js/hooks.js', 'js/session.js',
   'js/camera/index.js', 'js/camera/web.js',
   'js/connectors/index.js', 'js/connectors/errors.js', 'js/connectors/gdrive.js',
-  'js/ui/common.js', 'js/ui/capture.js', 'js/ui/review.js', 'js/ui/dests.js', 'js/ui/settings.js', 'js/ui/setup.js',
+  'js/ui/common.js', 'js/ui/capture.js', 'js/ui/review.js', 'js/ui/dests.js', 'js/ui/settings.js', 'js/ui/setup.js', 'js/ui/nav.js',
 ];
 const SCOPE = new URL('./', self.location).pathname;
 const keyOf = (url) => new URL(url).origin + new URL(url).pathname;

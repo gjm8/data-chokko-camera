@@ -3,6 +3,7 @@ import { $, el } from './common.js';
 import { settings, save, visibleDests, currentDest, setLastDest, connById, destById, newDest } from '../settings.js';
 import { connectorOf } from '../connectors/index.js';
 import * as outbox from '../outbox.js';
+import { pushScreen, closeScreen } from './nav.js';
 
 const listeners = new Set();
 export const onDestChange = (f) => listeners.add(f);
@@ -35,8 +36,9 @@ export function renderDests() {
 }
 
 /* ---- 送る直前に選び直す ---- */
-export function openDestSheet() { renderDestList(); $('destSheet').hidden = false; }
-export function closeDestSheet() { $('destSheet').hidden = true; }
+export function openDestSheet() { renderDestList(); $('destSheet').hidden = false; pushScreen('destSheet', hideDestSheet); }
+function hideDestSheet() { $('destSheet').hidden = true; }
+export function closeDestSheet() { if (!closeScreen('destSheet')) hideDestSheet(); }
 function renderDestList() {
   const box = $('destList');
   box.innerHTML = '';
@@ -55,9 +57,11 @@ export function openNewFolder(connId, then) {
     ? `${conn.name} の「データ直行カメラ」の中に作って、送り先にします。` : '「データ直行カメラ」の中に作って、送り先にします。';
   $('nfName').value = ''; $('nfErr').textContent = ''; $('nfOk').disabled = false;
   $('newFolder').hidden = false;
+  pushScreen('newFolder', hideNewFolder);
   setTimeout(() => $('nfName').focus(), 50);
 }
-export function closeNewFolder() { $('newFolder').hidden = true; $('nfName').blur(); }
+function hideNewFolder() { $('newFolder').hidden = true; $('nfName').blur(); }
+export function closeNewFolder() { if (!closeScreen('newFolder')) hideNewFolder(); }
 function nameError(name) {
   if (!name) return 'フォルダの名前を入れてください';
   if (name.length > 30) return '30文字までにしてください';

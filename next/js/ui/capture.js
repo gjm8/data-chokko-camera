@@ -8,6 +8,7 @@ import * as pick from '../pick.js';
 import { blurScore, stampOf, fmtSize } from '../photo.js';
 import { openDestSheet } from './dests.js';
 import { openBatch } from './review.js';
+import { pushScreen, closeScreen } from './nav.js';
 
 let camera = null, login = () => {};
 export function setup(cam, loginFn) { camera = cam; login = loginFn; }
@@ -103,8 +104,11 @@ function shootSingle() {
   const d = currentDest(); $('reviewDest').textContent = d ? d.name : '';
   placeReviewPic();
   $('review').hidden = false;
+  pushScreen('review', hideReview);
 }
-export function closeReview() {
+// 戻るキー・［撮り直し］・［送る］で閉じる
+export function closeReview() { if (!closeScreen('review')) hideReview(); }
+function hideReview() {
   $('review').hidden = true;
   if (current && current.url) URL.revokeObjectURL(current.url);
   $('shot').removeAttribute('src'); $('shot').hidden = true;
@@ -156,26 +160,7 @@ export function renderStrip() {
   $('batchBtn').hidden = ds.length === 0;
   $('pickBtn').hidden = ds.length > 0 || pick.addingCount() > 0;   // 撮りためたものがあるあいだは［確認する］だけ
   $('batchCount').textContent = ds.length + unitOf(ds);
-  $('pickKind').textContent = pick.pickLabel();
   updateShutter();
-}
-
-/* ---- ファイルから送る ---- */
-function pickClicked() {
-  const inp = $('pickInput');
-  inp.value = '';
-  inp.accept = pick.acceptAttr();
-  inp.click();
-}
-async function onPicked() {
-  const files = Array.from($('pickInput').files || []);
-  $('pickInput').value = '';
-  if (!files.length) return;
-  const total = files.reduce((s, f) => s + f.size, 0);
-  if (total > 20 * 1024 * 1024) outbox.note(`${files.length}件（${fmtSize(total)}）を読み込んでいます…`);
-  const n = await pick.addPicked(files);
-  renderStrip();
-  if (n) openBatch();   // 何も入らなかったとき（種類・上限で断った）は開かない
 }
 
 /* ---- 送信の行（映像の上に重ねる） ---- */
@@ -256,8 +241,7 @@ export function bindCapture(openSettings) {
   $('shutter').onclick = onShutter;
   $('modeBtn').onclick = toggleMode;
   $('batchBtn').onclick = openBatch;
-  $('pickBtn').onclick = pickClicked;
-  $('pickInput').addEventListener('change', onPicked);
+  $('pickBtn').onclick = openBatch;   // 「送るもの」の画面を開き、そこで［＋ 写真・動画］［＋ 音声］から選ぶ
   $('reviewTo').onclick = openDestSheet;
   $('retake').onclick = closeReview;
   $('send').onclick = onSend;

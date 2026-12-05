@@ -9,12 +9,14 @@ import { login, refreshConn, sessionChanged } from '../session.js';
 import { fmtSize, stampOf } from '../photo.js';
 import { openNewFolder } from './dests.js';
 import { renderMode } from './capture.js';
+import { pushScreen, closeScreen } from './nav.js';
 
 let openSetup = () => {};
 export function bindSettings(setupFn) { openSetup = setupFn; }
 export const settingsOpen = () => !$('settings').hidden;
-export function openSettings() { $('settings').hidden = false; render(); }
-export function closeSettings() { $('settings').hidden = true; sessionChanged(); }
+export function openSettings() { $('settings').hidden = false; pushScreen('settings', hideSettings); render(); }
+function hideSettings() { $('settings').hidden = true; sessionChanged(); }
+export function closeSettings() { if (!closeScreen('settings')) hideSettings(); }
 
 const unsentOf = (connId) => outbox.list().filter((i) => (i.destId || '').startsWith(connId + ':') && i.state !== 'draft');
 
@@ -30,7 +32,7 @@ export async function render() {
   const page = $('settings');
   const scroll = page.scrollTop;
   page.innerHTML = '';
-  page.append(el('h1', {}, '設定', el('button', { type: 'button', class: 'mini back', text: '閉じる', onclick: closeSettings })));
+  page.append(el('h1', {}, el('button', { type: 'button', class: 'backBtn', text: '← 戻る', onclick: closeSettings }), '設定'));
 
   // つなぎ先
   const conns = el('div', { class: 'box' });

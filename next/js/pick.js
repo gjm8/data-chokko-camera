@@ -17,12 +17,17 @@ const extOf = (name) => { const m = /\.([A-Za-z0-9]{1,5})$/.exec(name || ''); re
 export const kindOf = (type) => (type || '').split('/')[0];
 const KIND_NAME = { image: '画像', video: '動画', audio: '音声' };
 
-// 選択画面に出す種類
-export function acceptAttr() { return settings().files.types.map((t) => t + '/*').join(','); }
-export function pickLabel() {
-  const t = settings().files.types;
-  return t.length === 1 && t[0] === 'image' ? '画像' : 'ファイル';
+// 選択画面に出す種類。写真・動画だけを指定すると、Android はいつもの写真の選択画面（候補が一覧で並ぶ）を出す。
+// 音声まで一緒に指定すると、カメラとファイルの振り分けの画面になって使いにくいため、音声は別のボタンにする
+export function acceptAttr(kind) {
+  if (kind === 'audio') return 'audio/*';
+  return settings().files.types.filter((t) => t === 'image' || t === 'video').map((t) => t + '/*').join(',');
 }
+export function mediaLabel() {
+  const t = settings().files.types;
+  return t.includes('image') && t.includes('video') ? '＋ 写真・動画' : t.includes('video') ? '＋ 動画' : '＋ 写真';
+}
+export const canPick = (kind) => (kind === 'audio' ? settings().files.types.includes('audio') : settings().files.types.some((t) => t === 'image' || t === 'video'));
 
 let adding = 0;
 export const addingCount = () => adding;

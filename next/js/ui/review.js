@@ -2,9 +2,11 @@
 import { $, el } from './common.js';
 import { currentDest } from '../settings.js';
 import * as outbox from '../outbox.js';
+import * as pick from '../pick.js';
 import { fmtSize, fmtDuration } from '../photo.js';
 import { openDestSheet } from './dests.js';
-import { unitOf } from './capture.js';
+import { unitOf, renderStrip } from './capture.js';
+import { pushScreen, closeScreen } from './nav.js';
 
 const urls = new Map();   // 通し番号 → 大きく見る用の URL
 const urlOf = (it) => {
@@ -18,20 +20,45 @@ function dropUrls() {
 }
 const kindOf = (it) => (it.type || 'image/').split('/')[0];
 
-export function openBatch() { $('batch').hidden = false; renderBatch(); }
-export function closeBatch() { $('batch').hidden = true; }
+// 「送るもの」の画面（連続モードで撮ったもの・選んだもの）。撮る画面の［確認する］［ファイルから送る］から
+export function openBatch() { $('batch').hidden = false; pushScreen('batch', hideBatch); renderBatch(); }
+function hideBatch() { $('batch').hidden = true; }
+export function closeBatch() { if (!closeScreen('batch')) hideBatch(); }
+
+/* ---- 選び足す（［＋ 写真・動画］［＋ 音声］）。選ぶたびにこの画面の一覧に足す ---- */
+function pickFiles(kind) {
+  const inp = $('pickInput');
+  inp.value = '';
+  inp.accept = pick.acceptAttr(kind);
+  inp.click();
+}
+async function onPicked() {
+  const files = Array.from($('pickInput').files || []);
+  $('pickInput').value = '';
+  if (!files.length) return;   // 選択画面でやめたら、この画面のまま
+  const total = files.reduce((s, f) => s + f.size, 0);
+  if (total > 20 * 1024 * 1024) outbox.note(`${files.length}件（${fmtSize(total)}）を読み込んでいます…`);
+  await pick.addPicked(files);
+  renderStrip();
+  renderBatch();
+}
 
 export function renderBatch() {
   dropUrls();
   if ($('batch').hidden) return;
   const ds = outbox.drafts();
   const picked = ds.some((i) => i.source === 'picked');
-  $('batchTitle').textContent = `${picked ? '送るもの' : '撮った写真'} ${ds.length}${unitOf(ds)}`;
+  $('batchTitle').textContent = ds.length ? `${picked ? '送るもの' : '撮った写真'} ${ds.length}${unitOf(ds)}` : '送るもの';
+  $('addMedia').hidden = !pick.canPick('media');
+  $('addMedia').textContent = pick.mediaLabel();
+  $('addAudio').hidden = !pick.canPick('audio');
+  $('batchHint').hidden = ds.length === 0;
   const d = currentDest(); $('batchDest').textContent = d ? d.name : '';
-  $('batchSend').textContent = `まとめて送る（${ds.length}${unitOf(ds)}）`;
+  $('batchSend').textContent = ds.length ? `まとめて送る（${ds.length}${unitOf(ds)}）` : 'まとめて送る';
   $('batchSend').disabled = ds.length === 0;
   const grid = $('grid');
   grid.innerHTML = '';
+  if (!ds.length) grid.append(el('p', { class: 'empty', text: '上の［＋］から、スマホに保存してある写真・動画・音声を選んでください。何回でも選び足せます。' }));
   ds.forEach((it, i) => {
     const k = kindOf(it);
     const cell = el('div', { class: 'cell' + (it.blur ? ' blur' : '') });
@@ -63,7 +90,7 @@ function sendBatch() {
 
 /* ---- 大きく見る: 左右に払うか ‹ › で前後へ ---- */
 let viewIdx = -1;
-function openViewer(id) { viewIdx = outbox.drafts().findIndex((i) => i.id === id); showViewer(); $('viewer').hidden = false; }
+function openViewer(id) { viewIdx = outbox.drafts().findIndex((i) => i.id === id); showViewer(); $('viewer').hidden = false; pushScreen('viewer', hideViewer); }
 function stopMedia() { for (const m of [$('viewVideo'), $('viewAudio')]) { try { m.pause(); } catch {} m.removeAttribute('src'); } }
 function showViewer() {
   const ds = outbox.drafts();
@@ -89,7 +116,8 @@ function stepViewer(d) {
   if (n < 0 || n >= outbox.drafts().length) return;
   viewIdx = n; showViewer();
 }
-function closeViewer() { stopMedia(); $('viewer').hidden = true; $('viewImg').removeAttribute('src'); viewIdx = -1; }
+function hideViewer() { stopMedia(); $('viewer').hidden = true; $('viewImg').removeAttribute('src'); viewIdx = -1; }
+function closeViewer() { if (!closeScreen('viewer')) hideViewer(); }
 async function deleteViewing() {
   const it = outbox.drafts()[viewIdx];
   if (!it) return;
@@ -110,6 +138,10 @@ function onUp(ev) {
 
 export function bindReview() {
   $('batchBack').onclick = closeBatch;
+  $('addMedia').onclick = () => pickFiles('media');
+  $('addAudio').onclick = () => pickFiles('audio');
+  $('pickInput').addEventListener('change', onPicked);
+  $('viewBack').onclick = closeViewer;
   $('batchSend').onclick = sendBatch;
   $('batchTo').onclick = openDestSheet;
   $('viewClose').onclick = closeViewer;
