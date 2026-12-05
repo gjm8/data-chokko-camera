@@ -144,6 +144,8 @@
   #grid .cell.blur { border-color: var(--warn); }
   #grid .cell img { width: 100%; height: 100%; object-fit: contain; display: block; }
   #grid .cell .icon { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 44px; }
+  #grid .cell .icon.ext { font-size: 26px; font-weight: 700; color: var(--muted); letter-spacing: .05em; }
+  #strip .th .ext { font-size: 11px; font-weight: 700; padding: 0 6px; color: var(--muted); }
   #grid .cell .no { position: absolute; left: 6px; top: 6px; background: rgba(0,0,0,.6); font-size: 12px; padding: 2px 8px; border-radius: 999px; }
   #grid .cell .del { position: absolute; right: 6px; top: 6px; width: 36px; height: 36px; border-radius: 50%; border: 0; background: rgba(0,0,0,.7); font-size: 18px; font-weight: 700; }
   #grid .cell .bw { position: absolute; left: 6px; bottom: 6px; background: var(--warn); color: #111; font-size: 12px; font-weight: 700; padding: 2px 8px; border-radius: 999px; }
@@ -249,7 +251,7 @@
 <div id="batch" hidden>
   <div class="head">
     <div class="titlerow"><button id="batchBack" class="backBtn" type="button">← 戻る</button><b id="batchTitle"></b></div>
-    <div class="addrow"><button id="addMedia" class="addBtn" type="button">＋ 写真・動画</button><button id="addAudio" class="addBtn" type="button">＋ 音声</button></div>
+    <div class="addrow"><button id="addMedia" class="addBtn" type="button">＋ 写真・動画</button><button id="addFile" class="addBtn" type="button">＋ ファイル</button></div>
     <span class="sub" id="batchHint">押すと大きく見られます。要らないものは ✕ で消せます。</span>
   </div>
   <div id="grid"></div>

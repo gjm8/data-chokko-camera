@@ -1,4 +1,4 @@
-// スマホに保存してある画像・動画・音声を選んで、撮りためた列（draft）に入れる（仕様書_製品.md 6-6・K7・K8）
+// スマホに保存してあるファイルを種類を問わず選んで、撮りためた列（draft）に入れる（仕様書_製品.md 6-6・K7・K8）
 import { CONFIG, MB } from './config.js';
 import { settings } from './settings.js';
 import { storageInfo } from './db.js';
@@ -12,22 +12,18 @@ const BY_EXT = {
   jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif', heic: 'image/heic', heif: 'image/heif', bmp: 'image/bmp',
   mp4: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm', '3gp': 'video/3gpp', mkv: 'video/x-matroska',
   m4a: 'audio/mp4', mp3: 'audio/mpeg', wav: 'audio/wav', aac: 'audio/aac', ogg: 'audio/ogg', opus: 'audio/ogg', amr: 'audio/amr', flac: 'audio/flac',
+  pdf: 'application/pdf', html: 'text/html', htm: 'text/html', txt: 'text/plain', csv: 'text/csv', json: 'application/json', zip: 'application/zip',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', xls: 'application/vnd.ms-excel',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', doc: 'application/msword',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
 };
 const extOf = (name) => { const m = /\.([A-Za-z0-9]{1,5})$/.exec(name || ''); return m ? m[1].toLowerCase() : ''; };
 export const kindOf = (type) => (type || '').split('/')[0];
 const KIND_NAME = { image: '画像', video: '動画', audio: '音声' };
 
-// 選択画面に出す種類。写真・動画だけを指定すると、Android はいつもの写真の選択画面（候補が一覧で並ぶ）を出す。
-// 音声まで一緒に指定すると、カメラとファイルの振り分けの画面になって使いにくいため、音声は別のボタンにする
-export function acceptAttr(kind) {
-  if (kind === 'audio') return 'audio/*';
-  return settings().files.types.filter((t) => t === 'image' || t === 'video').map((t) => t + '/*').join(',');
-}
-export function mediaLabel() {
-  const t = settings().files.types;
-  return t.includes('image') && t.includes('video') ? '＋ 写真・動画' : t.includes('video') ? '＋ 動画' : '＋ 写真';
-}
-export const canPick = (kind) => (kind === 'audio' ? settings().files.types.includes('audio') : settings().files.types.some((t) => t === 'image' || t === 'video'));
+// 選択画面に出す種類。［＋ 写真・動画］は写真と動画だけを指定する（Android はいつもの写真の選択画面＝候補が一覧で並ぶ画面を出す）。
+// ［＋ ファイル］は種類を指定しない（Android の標準のファイルの画面。何でも選べる）
+export const acceptAttr = (kind) => (kind === 'media' ? 'image/*,video/*' : '');
 
 let adding = 0;
 export const addingCount = () => adding;
@@ -42,9 +38,8 @@ export async function addPicked(files) {
   let free = info.free;
   const take = [];
   for (const f of files) {
-    const type = f.type || BY_EXT[extOf(f.name)] || '';
+    const type = f.type || BY_EXT[extOf(f.name)] || 'application/octet-stream';
     const kind = kindOf(type);
-    if (!S.files.types.includes(kind)) { outbox.note(`「${f.name}」は送らない種類です（設定の「送るファイル」）`); continue; }
     if (f.size > maxB) { outbox.note(`「${f.name}」は ${fmtSize(f.size)} で、上限の ${S.files.maxMB}MB を超えています`); continue; }
     if (free != null && free - f.size < CONFIG.LOW_STORAGE) { outbox.note(`スマホの空きが足りないため「${f.name}」を入れられません`); continue; }
     if (room <= 0) { outbox.note(`${CONFIG.MAX_BATCH}件までです。${files.length - take.length}件は入れませんでした`); break; }

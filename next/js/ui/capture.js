@@ -151,7 +151,8 @@ export function renderStrip() {
     const k = (it.type || '').split('/')[0];
     const d = el('div', { class: 'th' + (it.blur ? ' blur' : '') });
     if (it.thumb) d.append(el('img', { src: it.thumb, alt: '' }));
-    else d.append(KIND_ICON[k] || '□');
+    else if (KIND_ICON[k]) d.append(KIND_ICON[k]);
+    else d.append(el('span', { class: 'ext', text: (it.ext || 'file').toUpperCase() }));
     if (it.thumb && KIND_ICON[k]) d.append(el('span', { class: 'k', text: KIND_ICON[k] }));
     strip.append(d);
   }

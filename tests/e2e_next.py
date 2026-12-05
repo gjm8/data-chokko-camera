@@ -245,7 +245,7 @@ def scenario_fresh(browser):
     page.click("#pickBtn")
     page.wait_for_selector("#batch:not([hidden])")
     check("［ファイルから送る］で「送るもの」の画面が開き、［← 戻る］と［＋］が並ぶ",
-          page.inner_text("#batchTitle") == "送るもの" and page.is_visible("#batchBack") and page.is_visible("#addMedia") and page.is_visible("#addAudio")
+          page.inner_text("#batchTitle") == "送るもの" and page.is_visible("#batchBack") and page.is_visible("#addMedia") and page.is_visible("#addFile")
           and "選び足せます" in page.inner_text("#grid"), page.inner_text("#batchTitle"))
     page.screenshot(path=str(OUT / "03a_send_files_empty.png"))
     with page.expect_file_chooser() as fc:
@@ -254,8 +254,8 @@ def scenario_fresh(browser):
     fc.value.set_files([str(pick / x) for x in ["photo.jpg", "screen.png", "big.bmp", "movie.mp4", "photo.heic"]])
     page.wait_for_function("window.__dcc.outbox.drafts().length === 5 && window.__dcc.outbox.drafts().every(i => !i.saving)", timeout=60000)
     with page.expect_file_chooser() as fc:
-        page.click("#addAudio")
-    check("［＋ 音声］の選択画面は音声だけ", page.get_attribute("#pickInput", "accept") == "audio/*")
+        page.click("#addFile")
+    check("［＋ ファイル］の選択画面は種類を指定しない（何でも選べる）", (page.get_attribute("#pickInput", "accept") or "") == "")
     fc.value.set_files([str(pick / "voice.m4a")])
     page.wait_for_function("window.__dcc.outbox.drafts().length === 6 && window.__dcc.outbox.drafts().every(i => !i.saving)", timeout=60000)
     check("選び足すと一覧に増える（5件 → 6件）・画面はそのまま", page.is_visible("#batch") and len(page.query_selector_all("#grid .cell")) == 6)
@@ -293,7 +293,6 @@ def scenario_fresh(browser):
     page.click("#settings .item:has-text('未整理') button:has-text('月ごと')")
     page.click("#settings label:has-text('送り先＋日付＋時刻')")
     page.select_option("#settings select[aria-label='1つの上限']", "10")
-    page.click("#settings label:has-text('動画を選べる')")
     page.click("#settings button:has-text('← 戻る')")
     order = dests(page)
     check("設定で並べ替えると撮る画面も替わる（未整理が2番目）", order[:2] == ["レシート", "未整理"], order)
@@ -306,24 +305,31 @@ def scenario_fresh(browser):
     mf = drive.folder(month_now(), subs["未整理"])
     check("未整理を月ごとにすると月のフォルダに入る", last["parents"] == [mf])
     check("ファイル名を「送り先＋日付＋時刻」にできる", last["name"].startswith("未整理_"), last["name"])
+    # ---- どんなファイルでも送れる（HTML・PDF・CSV） ----
+    (pick / "page.html").write_bytes(b"<html><body>test</body></html>")
+    PDF = b"%PDF-1.4" + b"\x0a" + b"%test" + b"\x0a"
+    (pick / "doc.pdf").write_bytes(PDF)
+    (pick / "data.csv").write_bytes(b"a,b" + b"\x0a" + b"1,2" + b"\x0a")
     page.click("#pickBtn")
-    check("動画を外すと［＋ 写真］になる", page.inner_text("#addMedia") == "＋ 写真")
     with page.expect_file_chooser() as fc:
-        page.click("#addMedia")
-    check("動画を外すと選択画面は写真だけ", page.get_attribute("#pickInput", "accept") == "image/*")
-    fc.value.set_files([str(pick / "voice.m4a")])
-    page.wait_for_function("window.__dcc.outbox.drafts().length === 1", timeout=20000)
-    page.click("#batchBack")
-    page.set_input_files("#pickInput", [str(pick / "movie.mp4")])
-    page.wait_for_timeout(800)
-    check("動画を外すと動画は入らず知らせる", page.evaluate("window.__dcc.outbox.drafts().length") == 1 and "送らない種類" in page.inner_text("#queue"), page.inner_text("#queue"))
+        page.click("#addFile")
+    fc.value.set_files([str(pick / x) for x in ["page.html", "doc.pdf", "data.csv"]])
+    page.wait_for_function("window.__dcc.outbox.drafts().length === 3 && window.__dcc.outbox.drafts().every(i => !i.saving)", timeout=20000)
+    exts = page.eval_on_selector_all("#grid .cell .icon.ext", "els => els.map(e => e.textContent)")
+    check("HTML・PDF・CSV も入り、一覧では拡張子で見分けられる", sorted(exts) == ["CSV", "HTML", "PDF"], exts)
+    page.screenshot(path=str(OUT / "03b_any_files.png"))
+    n = len(drive.uploads())
+    page.click("#batchSend")
+    wait_idle(page)
+    ups = drive.uploads()[n:]
+    got = sorted((u["name"].rsplit(".", 1)[1], u["mimeType"]) for u in ups)
+    check("HTML・PDF・CSV が元のまま（種類と拡張子そのまま）届く", got == [("csv", "text/csv"), ("html", "text/html"), ("pdf", "application/pdf")]
+          and any(drive.data(u) == PDF for u in ups), got)
+    # 上限（設定で 10MB にした）
     (pick / "big.m4a").write_bytes(os.urandom(11 * MB))
     page.set_input_files("#pickInput", [str(pick / "big.m4a")])
     page.wait_for_timeout(800)
-    check("上限 10MB を超えるものは入らず知らせる", page.evaluate("window.__dcc.outbox.drafts().length") == 1 and "上限" in page.inner_text("#queue"))
-    page.click("#batchBtn")
-    page.click("#grid .cell .del")
-    page.click("#batchBack")
+    check("上限 10MB を超えるものは入らず知らせる", page.evaluate("window.__dcc.outbox.drafts().length") == 0 and "上限" in page.inner_text("#queue"))
 
     # ---- Android の戻るキーで1つ前の画面へ（アプリから出ない） ----
     page.wait_for_function(READY, timeout=15000)

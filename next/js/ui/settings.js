@@ -79,18 +79,12 @@ export async function render() {
     radioItem('naming', 'datetime', '日付＋時刻', `${ex}.jpg`, S.naming === 'datetime', () => { S.naming = 'datetime'; save(); }),
     radioItem('naming', 'dest_datetime', '送り先＋日付＋時刻', `未整理_${ex}.jpg`, S.naming === 'dest_datetime', () => { S.naming = 'dest_datetime'; save(); }))));
 
-  // 送るファイル（K8）
-  const types = [['image', '画像'], ['video', '動画'], ['audio', '音声']];
+  // 送るファイル（K8。種類は問わない＝K7）
   const maxSel = el('select', { 'aria-label': '1つの上限', onchange: (ev) => { S.files.maxMB = Number(ev.target.value); save(); } },
     ...[[10, '10MB'], [50, '50MB'], [100, '100MB'], [500, '500MB'], [1024, '1GB'], [0, '上限なし']].map(([v, t]) => el('option', { value: v, text: t, selected: S.files.maxMB === v })));
   const wifiSel = el('select', { 'aria-label': 'Wi-Fi のときだけ送る大きさ', onchange: (ev) => { S.files.wifiOnlyMB = Number(ev.target.value); save(); } },
     ...[[0, '切る（いつでも送る）'], [5, '5MB 以上'], [20, '20MB 以上'], [100, '100MB 以上']].map(([v, t]) => el('option', { value: v, text: t, selected: S.files.wifiOnlyMB === v })));
   const tbox = el('div', { class: 'box' },
-    ...types.map(([k, t]) => checkItem(`${t}を選べる`, '', S.files.types.includes(k), (v, input) => {
-      const next = v ? [...new Set([...S.files.types, k])] : S.files.types.filter((x) => x !== k);
-      if (!next.length) { input.checked = true; outbox.note('1つは選んでください'); return; }
-      S.files.types = types.map(([x]) => x).filter((x) => next.includes(x)); save();
-    })),
     item('', '1つの上限', 'これより大きいものは入れません', maxSel),
     item('', 'Wi-Fi のときだけ送る', 'モバイル回線のあいだは、この大きさ以上を待たせます', wifiSel));
   page.append(...section('送るファイル（右下の［ファイルから送る］）', tbox,

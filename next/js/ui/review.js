@@ -49,23 +49,22 @@ export function renderBatch() {
   const ds = outbox.drafts();
   const picked = ds.some((i) => i.source === 'picked');
   $('batchTitle').textContent = ds.length ? `${picked ? '送るもの' : '撮った写真'} ${ds.length}${unitOf(ds)}` : '送るもの';
-  $('addMedia').hidden = !pick.canPick('media');
-  $('addMedia').textContent = pick.mediaLabel();
-  $('addAudio').hidden = !pick.canPick('audio');
   $('batchHint').hidden = ds.length === 0;
   const d = currentDest(); $('batchDest').textContent = d ? d.name : '';
   $('batchSend').textContent = ds.length ? `まとめて送る（${ds.length}${unitOf(ds)}）` : 'まとめて送る';
   $('batchSend').disabled = ds.length === 0;
   const grid = $('grid');
   grid.innerHTML = '';
-  if (!ds.length) grid.append(el('p', { class: 'empty', text: '上の［＋］から、スマホに保存してある写真・動画・音声を選んでください。何回でも選び足せます。' }));
+  if (!ds.length) grid.append(el('p', { class: 'empty', text: '上の［＋ 写真・動画］か［＋ ファイル］から、スマホに保存してあるものを選んでください。何回でも選び足せます。' }));
   ds.forEach((it, i) => {
     const k = kindOf(it);
     const cell = el('div', { class: 'cell' + (it.blur ? ' blur' : '') });
     // 小さい絵が作れた＝ブラウザで読める画像。読めない画像（HEIC など）は印を出す
     if (k === 'image' && it.thumb) cell.append(el('img', { alt: `${i + 1}つ目`, src: (it.blob && urlOf(it)) || it.thumb }));
     else if (it.thumb) cell.append(el('img', { alt: `${i + 1}つ目`, src: it.thumb }));
-    else cell.append(el('span', { class: 'icon', text: k === 'audio' ? '♪' : k === 'video' ? '▶' : '□' }));
+    else if (k === 'audio') cell.append(el('span', { class: 'icon', text: '♪' }));
+    else if (k === 'video') cell.append(el('span', { class: 'icon', text: '▶' }));
+    else cell.append(el('span', { class: 'icon ext', text: (it.ext || 'file').toUpperCase() }));   // 絵の出ないファイルは拡張子で見分ける
     cell.append(el('span', { class: 'no', text: String(i + 1) }));
     if (it.blur) cell.append(el('span', { class: 'bw', text: 'ピンぼけかも' }));
     if (it.source === 'picked') {
@@ -98,10 +97,10 @@ function showViewer() {
   if (!it) { closeViewer(); return; }
   stopMedia();
   let k = kindOf(it);
-  if (k === 'image' && !it.thumb) k = 'other';   // 読めない画像は、名前と大きさだけ出す
+  if ((k === 'image' && !it.thumb) || (k !== 'image' && k !== 'video' && k !== 'audio')) k = 'other';   // 読めない画像・そのほかのファイルは、名前と大きさだけ出す
   $('viewImg').hidden = k !== 'image'; $('viewVideo').hidden = k !== 'video'; $('viewAudioBox').hidden = k !== 'audio' && k !== 'other';
   $('viewAudio').hidden = k !== 'audio';
-  document.querySelector('#viewAudioBox .icon').textContent = k === 'audio' ? '♪' : '□';
+  document.querySelector('#viewAudioBox .icon').textContent = k === 'audio' ? '♪' : (it.ext || 'file').toUpperCase();
   if (k === 'other') $('viewAudioName').textContent = `${it.origName || ''} ${fmtSize(it.size)}（この画面では見られません。元のまま送ります）`;
   if (k === 'image') $('viewImg').src = urlOf(it) || it.thumb || '';
   else if (k === 'video') { $('viewVideo').src = urlOf(it) || ''; if (it.thumb) $('viewVideo').poster = it.thumb; }
@@ -139,7 +138,7 @@ function onUp(ev) {
 export function bindReview() {
   $('batchBack').onclick = closeBatch;
   $('addMedia').onclick = () => pickFiles('media');
-  $('addAudio').onclick = () => pickFiles('audio');
+  $('addFile').onclick = () => pickFiles('file');
   $('pickInput').addEventListener('change', onPicked);
   $('viewBack').onclick = closeViewer;
   $('batchSend').onclick = sendBatch;
