@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f1113">
+<title>データ直行カメラ</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;700&display=swap" rel="stylesheet">
+<script src="https://accounts.google.com/gsi/client" async defer></script>
+<style>
+  :root { --bg: #0f1113; --panel: #1a1d21; --line: #2c3036; --text: #f3f4f6; --muted: #9aa1ab;
+    --accent: #3b82f6; --ok: #22c55e; --ng: #ef4444; --warn: #f59e0b; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font-family: "Noto Sans JP", system-ui, sans-serif; overscroll-behavior: none; }
+  button { font: inherit; color: inherit; cursor: pointer; }
+  [hidden] { display: none !important; }
+  #app { height: 100dvh; display: grid; grid-template-rows: auto 1fr auto; padding-top: env(safe-area-inset-top); }
+
+  /* 上: 設定・見る・ログイン ＋ 送り先 */
+  header { padding: 10px 12px 8px; background: var(--bg); }
+  .toprow { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+  .pill { font-size: 12px; color: var(--text); background: var(--panel); border: 1px solid var(--line);
+    border-radius: 999px; padding: 4px 10px; white-space: nowrap; }
+  #gear { font-size: 15px; line-height: 1; padding: 5px 9px; }
+  #account { margin-left: auto; color: var(--muted); background: none; }
+  #account.in { color: var(--ok); border-color: #1f4d2f; }
+  #account.out { color: var(--warn); border-color: #5a4310; }
+  .dests { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; max-height: 118px; overflow-y: auto; }
+  .dest { border: 1px solid var(--line); background: var(--panel); border-radius: 10px; padding: 10px 4px;
+    font-size: 15px; font-weight: 700; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .dest small { display: block; font-size: 10px; font-weight: 400; color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
+  .dest[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); }
+  .dest[aria-pressed="true"] small { color: #dbeafe; }
+  .dest.add { border-style: dashed; color: var(--muted); font-weight: 400; font-size: 14px; }
+
+  /* 窓（新しいフォルダ・確かめ） */
+  .modal { position: fixed; inset: 0; z-index: 40; background: rgba(0,0,0,.6); display: flex; align-items: flex-start;
+    justify-content: center; padding: 18vh 16px 0; }
+  .modal .card { width: 100%; max-width: 420px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 18px 16px 14px; }
+  .modal p { margin: 0 0 6px; line-height: 1.6; }
+  .modal input[type=text] { width: 100%; font: inherit; font-size: 17px; color: var(--text); background: var(--bg);
+    border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin: 8px 0 4px; }
+  .modal .err { min-height: 1.4em; font-size: 13px; color: #fca5a5; }
+  .modal .row { display: grid; grid-template-columns: 1fr 1.4fr; gap: 10px; margin-top: 6px; }
+  .btn { border: 0; border-radius: 12px; padding: 14px 0; font-size: 16px; font-weight: 700; background: var(--accent); }
+  .btn.sub { background: var(--bg); border: 1px solid var(--line); }
+  .btn.danger { background: var(--ng); }
+  .btn:disabled { opacity: .5; }
+
+  /* 中: ファインダー */
+  #finder { position: relative; overflow: hidden; background: #000; min-height: 0; touch-action: manipulation; }
+  #video { width: 100%; height: 100%; object-fit: contain; display: block; }
+  #flash { position: absolute; inset: 0; background: #fff; opacity: 0; pointer-events: none; transition: opacity .25s; }
+  #flash.on { opacity: .7; transition: none; }
+  #focusRing { position: absolute; width: 76px; height: 76px; margin: -38px 0 0 -38px; border: 2px solid #fff;
+    border-radius: 50%; pointer-events: none; opacity: 0; }
+  #focusRing.on { animation: focus 1.4s ease-out forwards; }
+  @keyframes focus { 0% { opacity: 1; transform: scale(1.5); border-color: #fff; } 35% { opacity: 1; transform: scale(1); border-color: #fff; }
+    70% { opacity: 1; transform: scale(1); border-color: var(--ok); } 100% { opacity: 0; transform: scale(1); border-color: var(--ok); } }
+  #hint { position: absolute; left: 0; right: 0; bottom: 8px; text-align: center; font-size: 12px;
+    color: rgba(255,255,255,.75); pointer-events: none; text-shadow: 0 1px 2px #000; }
+  .overlay { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center;
+    justify-content: center; text-align: center; padding: 24px; gap: 14px; background: rgba(15,17,19,.92); }
+  .overlay p { margin: 0; line-height: 1.7; }
+  .big { font-size: 17px; font-weight: 700; padding: 14px 22px; border-radius: 12px; border: 0; background: var(--accent); min-width: 220px; }
+  .sub { font-size: 13px; color: var(--muted); }
+
+  /* 送信の行と撮った写真の列は映像の上に重ねる（出入りしても映像の枠の高さが変わらないように） */
+  #queue { position: absolute; top: 8px; left: 8px; right: 8px; z-index: 3; list-style: none; margin: 0; padding: 0;
+    display: flex; flex-direction: column; gap: 4px; pointer-events: none; }
+  #queue li { display: flex; align-items: center; gap: 8px; font-size: 13px; background: rgba(26,29,33,.9);
+    border-radius: 8px; padding: 6px 10px; pointer-events: auto; }
+  #queue .st { font-weight: 700; white-space: nowrap; }
+  #queue .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+  #queue .sending .st { color: var(--warn); }
+  #queue .done .st { color: var(--ok); }
+  #queue .failed { background: rgba(58,21,23,.95); }
+  #queue .failed .st, #queue .note .st { color: #fca5a5; }
+  #queue .wait .st { color: var(--warn); }
+  #queue .note .nm, #queue .wait .nm { color: var(--text); white-space: normal; }
+  #queue li button { border: 0; background: var(--ng); border-radius: 6px; padding: 6px 12px; font-weight: 700; font-size: 13px; white-space: nowrap; }
+  #queue .wait button { background: var(--accent); }
+  #queue .msg { display: block; font-size: 12px; color: #fca5a5; white-space: normal; }
+  #strip { position: absolute; left: 8px; right: 8px; bottom: 8px; z-index: 2; display: flex; gap: 6px; overflow-x: auto; }
+  #strip:not([hidden]) ~ #hint { display: none; }
+  #strip .th { position: relative; flex: 0 0 auto; height: 52px; min-width: 40px; border-radius: 6px; overflow: hidden;
+    border: 1px solid var(--line); background: #222; display: flex; align-items: center; justify-content: center; font-size: 20px; }
+  #strip .th img { height: 100%; display: block; }
+  #strip .th.blur { border-color: var(--warn); }
+  #strip .th .k { position: absolute; right: 2px; bottom: 1px; font-size: 11px; text-shadow: 0 0 2px #000; }
+
+  /* 下: 撮り方・シャッター・ファイルから送る／確認する */
+  footer { background: var(--bg); padding: 10px 12px calc(14px + env(safe-area-inset-bottom)); }
+  .shutterrow { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; position: relative; }
+  .boxbtn { border: 1px solid var(--line); background: var(--panel); border-radius: 12px; padding: 8px 12px; font-size: 13px;
+    line-height: 1.3; text-align: center; min-width: 76px; white-space: nowrap; }
+  .boxbtn b { display: block; font-size: 15px; }
+  #modeBtn { justify-self: start; }
+  #modeBtn.burst { background: var(--warn); border-color: var(--warn); color: #111; }
+  #shutter { width: 84px; height: 84px; border-radius: 50%; border: 5px solid #fff; background: #fff; box-shadow: inset 0 0 0 4px var(--bg); }
+  #shutter:active { transform: scale(.94); }
+  #shutter:disabled { opacity: .35; }
+  .rightcol { justify-self: end; }
+  #batchBtn { border: 0; background: var(--accent); font-weight: 700; }
+  #batchBtn b { font-size: 18px; }
+  #ver { position: absolute; right: 0; bottom: -12px; font-size: 10px; color: #4b5260; }
+
+  /* 確認画面（1枚ずつ） */
+  #review { position: fixed; inset: 0; background: #000; z-index: 10; }
+  #review .pic { position: absolute; left: 0; right: 0; }
+  #review .pic canvas, #review .pic img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+  .blurWarn { position: absolute; left: 50%; top: 12px; transform: translateX(-50%); background: var(--warn); color: #111;
+    font-size: 14px; font-weight: 700; padding: 8px 14px; border-radius: 999px; white-space: nowrap; z-index: 1; }
+  .bar { display: grid; grid-template-columns: 1fr 1.4fr; gap: 10px; padding: 12px 12px calc(16px + env(safe-area-inset-bottom)); background: var(--bg); }
+  .bar .to { grid-column: 1 / -1; text-align: center; font-size: 14px; color: var(--muted); }
+  #review .bar { position: absolute; left: 0; right: 0; bottom: 0; }
+  #retake, #send, #batchBack, #batchSend { border: 0; border-radius: 14px; padding: 18px 0; font-size: 18px; font-weight: 700; }
+  #retake, #batchBack { background: var(--panel); border: 1px solid var(--line); }
+  #send, #batchSend { background: var(--accent); }
+  #batchSend:disabled { opacity: .4; }
+  .toBtn { background: none; border: 1px solid var(--line); border-radius: 999px; padding: 6px 14px; color: var(--muted); font-size: 14px; }
+  .toBtn b { color: var(--text); }
+  .toBtn::after { content: ' ▾'; color: var(--muted); }
+
+  /* まとめて確認（連続モード・選んだファイル） */
+  #batch { position: fixed; inset: 0; z-index: 12; background: var(--bg); display: grid; grid-template-rows: auto 1fr auto; }
+  #batch .head { padding: calc(12px + env(safe-area-inset-top)) 14px 8px; font-size: 15px; }
+  #batch .head .sub { display: block; margin-top: 2px; }
+  #grid { overflow-y: auto; padding: 4px 12px 12px; display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; align-content: start; }
+  #grid .cell { position: relative; background: #000; border-radius: 10px; overflow: hidden; aspect-ratio: 3 / 4; border: 2px solid transparent;
+    display: flex; align-items: center; justify-content: center; }
+  #grid .cell.blur { border-color: var(--warn); }
+  #grid .cell img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  #grid .cell .icon { font-size: 44px; }
+  #grid .cell .no { position: absolute; left: 6px; top: 6px; background: rgba(0,0,0,.6); font-size: 12px; padding: 2px 8px; border-radius: 999px; }
+  #grid .cell .del { position: absolute; right: 6px; top: 6px; width: 36px; height: 36px; border-radius: 50%; border: 0; background: rgba(0,0,0,.7); font-size: 18px; font-weight: 700; }
+  #grid .cell .bw { position: absolute; left: 6px; bottom: 6px; background: var(--warn); color: #111; font-size: 12px; font-weight: 700; padding: 2px 8px; border-radius: 999px; }
+  #grid .cell .info { position: absolute; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,.65); font-size: 11px; padding: 4px 6px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #destSheet { position: fixed; inset: 0; z-index: 25; background: rgba(0,0,0,.6); display: flex; align-items: flex-end; }
+  #destSheet .card { width: 100%; background: var(--panel); border-radius: 16px 16px 0 0; padding: 16px 12px calc(16px + env(safe-area-inset-bottom)); }
+  #destSheet p { margin: 0 4px; }
+  #destList { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; max-height: 50vh; overflow-y: auto; margin: 12px 0; }
+  #destClose { width: 100%; }
+
+  /* 大きく見る */
+  #viewer { position: fixed; inset: 0; z-index: 14; background: #000; touch-action: pan-y; }
+  #viewer .count { position: absolute; top: calc(12px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%);
+    background: rgba(0,0,0,.6); padding: 4px 14px; border-radius: 999px; font-size: 15px; font-weight: 700; z-index: 2; }
+  #viewer .blurWarn { top: calc(52px + env(safe-area-inset-top)); }
+  #viewer .nav { position: absolute; top: 50%; transform: translateY(-50%); width: 48px; height: 72px; border: 0;
+    background: rgba(0,0,0,.45); font-size: 32px; border-radius: 10px; z-index: 2; }
+  #viewer .nav:disabled { opacity: 0; }
+  #viewPrev { left: 6px; } #viewNext { right: 6px; }
+  #viewImg, #viewVideo { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+  #viewAudioBox { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; padding: 24px; text-align: center; }
+  #viewAudioBox .icon { font-size: 64px; }
+  #viewAudio { width: 100%; max-width: 420px; }
+  #viewer .bar { position: absolute; left: 0; right: 0; bottom: 0; grid-template-columns: 1fr 1fr; background: rgba(15,17,19,.85); z-index: 2; }
+  #viewDel, #viewClose { border: 0; border-radius: 14px; padding: 16px 0; font-size: 17px; font-weight: 700; }
+  #viewDel { background: #3a1517; color: #fca5a5; }
+  #viewClose { background: var(--panel); border: 1px solid var(--line); }
+
+  /* 設定の画面・はじめての設定 */
+  .page { position: fixed; inset: 0; z-index: 30; background: var(--bg); overflow-y: auto; padding: calc(12px + env(safe-area-inset-top)) 14px calc(24px + env(safe-area-inset-bottom)); }
+  .page h1 { font-size: 18px; margin: 4px 0 12px; display: flex; align-items: center; gap: 10px; }
+  .page h1 .back { margin-left: auto; }
+  .page h2 { font-size: 14px; color: var(--muted); margin: 22px 0 8px; font-weight: 700; }
+  .page .box { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
+  .page .item { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--line); min-height: 48px; }
+  .page .item:first-child { border-top: 0; }
+  .page .item .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .page .item .nm small { display: block; color: var(--muted); font-size: 12px; white-space: normal; overflow-wrap: anywhere; }
+  .page .item.off .nm { color: var(--muted); text-decoration: line-through; }
+  .page .mini { border: 1px solid var(--line); background: var(--bg); border-radius: 8px; padding: 6px 10px; font-size: 13px; white-space: nowrap; }
+  .page .mini.on { background: var(--accent); border-color: var(--accent); }
+  .page .mini:disabled { opacity: .35; }
+  .page label.item { cursor: pointer; }
+  .page select { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
+  .page .wide { width: 100%; margin-top: 10px; }
+  .page .note { font-size: 13px; color: var(--muted); line-height: 1.6; margin: 6px 2px; }
+  .tpl { display: block; width: 100%; text-align: left; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px; margin: 0 0 10px; }
+  .tpl b { font-size: 16px; } .tpl span { display: block; font-size: 13px; color: var(--muted); margin-top: 4px; }
+  .tpl[aria-pressed="true"] { border-color: var(--accent); background: #16263f; }
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <div class="toprow">
+      <button id="gear" class="pill" type="button" aria-label="設定" title="設定">⚙</button>
+      <button id="openFolder" class="pill" type="button" title="選んでいる送り先のフォルダを開く">ドライブで見る</button>
+      <button id="account" class="pill" type="button">ログイン</button>
+    </div>
+    <div class="dests" id="dests"></div>
+  </header>
+
+  <div id="finder">
+    <video id="video" playsinline muted autoplay></video>
+    <div id="focusRing"></div>
+    <div id="flash"></div>
+    <ul id="queue" aria-live="polite"></ul>
+    <div id="strip" hidden></div>
+    <div id="hint">画面を押すとピントを合わせ直します</div>
+    <div class="overlay" id="camMsg" hidden></div>
+    <div class="overlay" id="loginCard" hidden>
+      <p><b>はじめに Google でログインしてください</b></p>
+      <p class="sub">撮った写真を、あなたの Google ドライブの<br>「データ直行カメラ」フォルダへ送ります。</p>
+      <button class="big" id="loginBtn" type="button">Google でログイン</button>
+      <p class="sub" id="loginNote"></p>
+    </div>
+  </div>
+
+  <footer>
+    <div class="shutterrow">
+      <button id="modeBtn" class="boxbtn" type="button"><b>1枚ずつ</b>連続にする</button>
+      <button id="shutter" type="button" aria-label="撮る" disabled></button>
+      <div class="rightcol">
+        <button id="pickBtn" class="boxbtn" type="button" title="スマホに保存してあるファイルを選んで送る"><b id="pickKind">ファイル</b>から送る</button>
+        <button id="batchBtn" class="boxbtn" type="button" hidden><b id="batchCount">0</b>確認する</button>
+      </div>
+      <input id="pickInput" type="file" multiple hidden>
+      <span id="ver"></span>
+    </div>
+  </footer>
+</div>
+
+<div id="review" hidden>
+  <div class="pic"><canvas id="quick"></canvas><img id="shot" alt="撮った写真" hidden><div class="blurWarn" id="reviewBlur" hidden>ピンぼけかも。撮り直しをおすすめします</div></div>
+  <div class="bar">
+    <div class="to"><button class="toBtn" id="reviewTo" type="button">送り先: <b id="reviewDest"></b></button></div>
+    <button id="retake" type="button">撮り直し</button>
+    <button id="send" type="button">送る</button>
+  </div>
+</div>
+
+<div id="batch" hidden>
+  <div class="head"><b id="batchTitle"></b><span class="sub">押すと大きく見られます。要らないものは ✕ で消せます。</span></div>
+  <div id="grid"></div>
+  <div class="bar">
+    <div class="to"><button class="toBtn" id="batchTo" type="button">送り先: <b id="batchDest"></b></button></div>
+    <button id="batchBack" type="button">続けて撮る</button>
+    <button id="batchSend" type="button">まとめて送る</button>
+  </div>
+</div>
+
+<div id="viewer" hidden>
+  <img id="viewImg" alt="撮った写真" draggable="false" hidden>
+  <video id="viewVideo" controls playsinline hidden></video>
+  <div id="viewAudioBox" hidden><div class="icon">♪</div><div id="viewAudioName" class="sub"></div><audio id="viewAudio" controls></audio></div>
+  <div class="count" id="viewCount"></div>
+  <div class="blurWarn" id="viewBlur" hidden>ピンぼけかも</div>
+  <button class="nav" id="viewPrev" type="button" aria-label="前へ">‹</button>
+  <button class="nav" id="viewNext" type="button" aria-label="次へ">›</button>
+  <div class="bar">
+    <button id="viewDel" type="button">これを消す</button>
+    <button id="viewClose" type="button">閉じる</button>
+  </div>
+</div>
+
+<div id="destSheet" hidden>
+  <div class="card">
+    <p><b>送り先を選ぶ</b></p>
+    <div id="destList"></div>
+    <button id="destClose" class="btn sub" type="button">閉じる</button>
+  </div>
+</div>
+
+<div id="newFolder" class="modal" hidden>
+  <div class="card">
+    <p><b>新しいフォルダ</b></p>
+    <p class="sub" id="nfWhere">「データ直行カメラ」の中に作って、送り先にします。</p>
+    <input id="nfName" type="text" maxlength="30" placeholder="例: 町内会" autocomplete="off" enterkeyhint="done">
+    <p id="nfErr" class="err"></p>
+    <div class="row">
+      <button id="nfCancel" class="btn sub" type="button">やめる</button>
+      <button id="nfOk" class="btn" type="button">作る</button>
+    </div>
+  </div>
+</div>
+
+<div id="confirm" class="modal" hidden>
+  <div class="card">
+    <p id="cfText"></p>
+    <div class="row">
+      <button id="cfNo" class="btn sub" type="button">やめる</button>
+      <button id="cfYes" class="btn danger" type="button">はい</button>
+    </div>
+  </div>
+</div>
+
+<div id="settings" class="page" hidden></div>
+<div id="setup" class="page" hidden></div>
+
+<script type="module" src="js/main.js"></script>
+</body>
+</html>

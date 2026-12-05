@@ -1,0 +1,237 @@
+// つなぎ先: Google ドライブ（Web）。仕様書_製品.md 6-4
+// ログインは Google Identity Services のトークン方式（1時間の許可）・権限は drive.file だけ・親フォルダ「データ直行カメラ」
+// パイロット版から変えた点: 必ず作るのは「未整理」だけ／通し番号を appProperties に付ける／5MB を超えるものは分けて送る（resumable）
+import { CONFIG } from '../config.js';
+import { LoginNeeded, NetError, NoFolder, OtherError } from './errors.js';
+
+const FOLDER = 'application/vnd.google-apps.folder';
+const API = 'https://www.googleapis.com';
+const tokKey = (conn) => 'dcc2.gdrive.' + conn.id;
+const getTok = (conn) => { try { return JSON.parse(localStorage.getItem(tokKey(conn)) || 'null'); } catch { return null; } };
+const setTok = (conn, t) => { try { localStorage.setItem(tokKey(conn), JSON.stringify(t)); } catch {} };
+const clearTok = (conn) => { try { localStorage.removeItem(tokKey(conn)); } catch {} };
+const valid = (t) => !!(t && t.access_token && t.expires_at - 60 * 1000 > Date.now());
+const q = (s) => s.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+
+class ApiError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
+
+/* ---- ログイン ---- */
+let client = null, pending = null;
+function initGis() {
+  if (client) return true;
+  if (!(window.google && google.accounts && google.accounts.oauth2)) return false;
+  client = google.accounts.oauth2.initTokenClient({
+    client_id: CONFIG.CLIENT_ID,
+    scope: CONFIG.SCOPE,
+    callback: (resp) => {
+      if (!pending) return;
+      if (!resp || resp.error) return finish(new LoginNeeded('ログインできませんでした（' + (resp && resp.error) + '）'));
+      if (!google.accounts.oauth2.hasGrantedAllScopes(resp, CONFIG.SCOPE)) return finish(new LoginNeeded('ドライブへの保存を許可してください（チェックを入れて続行）'));
+      const t = { access_token: resp.access_token, expires_at: Date.now() + (Number(resp.expires_in) || 3600) * 1000 };
+      setTok(pending.conn, t);
+      finish(null, t.access_token);
+    },
+    error_callback: (err) => finish(new LoginNeeded(err && err.type === 'popup_failed_to_open'
+      ? 'ログインの窓が開けませんでした。もう一度押してください' : 'ログインが終わりませんでした。もう一度押してください')),
+  });
+  return true;
+}
+function finish(err, tok) {
+  const p = pending; pending = null;
+  if (p) err ? p.rej(err) : p.res(tok);
+}
+// GIS の読み込みを待つ（押したときにすぐ窓を開けるように、起動時に呼んでおく）
+export async function preloadGis() { for (let i = 0; i < 100 && !initGis(); i++) await new Promise((r) => setTimeout(r, 100)); }
+
+/* ---- Drive API ---- */
+async function check(conn, r) {
+  if (r.status === 401) { clearTok(conn); throw new LoginNeeded(); }
+  if (r.ok) return r.status === 204 ? null : r.json();
+  let msg = String(r.status), reason = '';
+  try {
+    const j = await r.json();
+    msg += ' ' + ((j.error && j.error.message) || '');
+    reason = (j.error && j.error.errors && j.error.errors[0] && j.error.errors[0].reason) || '';
+  } catch {}
+  if (reason === 'storageQuotaExceeded') throw new OtherError('Google ドライブの容量がいっぱいです');
+  if (r.status >= 500 || r.status === 429 || /rateLimitExceeded/.test(reason)) throw new NetError('相手が混んでいます（' + r.status + '）');
+  if (r.status === 404) throw new ApiError(404, msg);
+  throw new OtherError('理由: ' + msg);
+}
+async function api(conn, path, opts = {}, raw = false) {
+  const t = getTok(conn);
+  if (!valid(t)) throw new LoginNeeded();
+  let r;
+  try {
+    r = await fetch(path.startsWith('http') ? path : API + path, { ...opts, headers: { Authorization: 'Bearer ' + t.access_token, ...(opts.headers || {}) } });
+  } catch { throw new NetError(navigator.onLine === false ? '電波がありません' : 'つながりません'); }
+  return raw ? r : check(conn, r);
+}
+async function findFolder(conn, name, parentId) {
+  const query = `name='${q(name)}' and mimeType='${FOLDER}' and trashed=false and '${parentId}' in parents`;
+  const r = await api(conn, '/drive/v3/files?spaces=drive&pageSize=10&orderBy=createdTime&fields=files(id,name)&q=' + encodeURIComponent(query));
+  return r.files && r.files.length ? r.files[0].id : null;
+}
+async function makeFolder(conn, name, parentId) {
+  const r = await api(conn, '/drive/v3/files?fields=id', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, mimeType: FOLDER, parents: [parentId] }),
+  });
+  return r.id;
+}
+async function alive(conn, id) {
+  if (!id) return false;
+  try { const f = await api(conn, `/drive/v3/files/${encodeURIComponent(id)}?fields=id,trashed`); return !f.trashed; }
+  catch (e) { if (e instanceof ApiError && e.status === 404) return false; throw e; }
+}
+// 親フォルダ「データ直行カメラ」: 覚えている ID → 名前で探す → 作る
+async function ensureRoot(conn) {
+  conn.state = conn.state || {};
+  if (conn.state.root && await alive(conn, conn.state.root)) return conn.state.root;
+  conn.state.root = (await findFolder(conn, CONFIG.ROOT_NAME, 'root')) || (await makeFolder(conn, CONFIG.ROOT_NAME, 'root'));
+  return conn.state.root;
+}
+const childCache = new Map();
+
+/* ---- 送る ---- */
+function multipart(meta, blob, type) {
+  const boundary = 'dcc' + Math.random().toString(36).slice(2);
+  return {
+    boundary,
+    body: new Blob([
+      `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n`,
+      `--${boundary}\r\nContent-Type: ${type}\r\n\r\n`, blob, `\r\n--${boundary}--`,
+    ]),
+  };
+}
+async function put(url, headers, body) {
+  try { return await fetch(url, { method: 'PUT', headers, body }); }
+  catch { throw new NetError(navigator.onLine === false ? '電波がありません' : 'つながりません'); }
+}
+const nextOffset = (r) => { const rg = r.headers.get('Range'); return rg ? Number(rg.split('-')[1]) + 1 : 0; };
+
+export const gdrive = {
+  type: 'gdrive',
+  label: 'Google ドライブ',
+  caps: { createFolder: true, openFolder: true, needsGesture: true },
+
+  // ★ボタンを押した処理の中で（await の前に）呼ぶこと。ログインの窓は押した操作からしか開けない
+  connect(conn, opts = {}) {
+    const t = getTok(conn);
+    if (valid(t) && !opts.select) return Promise.resolve(t.access_token);
+    if (!initGis()) return Promise.reject(new LoginNeeded('ログインの準備中です。少し待ってもう一度押してください'));
+    if (pending) return pending.promise;
+    let res, rej;
+    const promise = new Promise((a, b) => { res = a; rej = b; });
+    pending = { conn, res, rej, promise };
+    const o = { prompt: opts.select ? 'select_account' : '' };
+    if (conn.account && !opts.select) o.login_hint = conn.account;
+    client.requestAccessToken(o);
+    return promise;
+  },
+  status(conn) {
+    if (!valid(getTok(conn))) return 'needsLogin';
+    return navigator.onLine === false ? 'offline' : 'ready';
+  },
+  async whoami(conn) {
+    const r = await api(conn, '/drive/v3/about?fields=user(emailAddress)');
+    return (r && r.user && r.user.emailAddress) || '';
+  },
+  // 送り先の一覧（親フォルダの直下のフォルダ。「未整理」が無ければ作る）
+  async listFolders(conn) {
+    const root = await ensureRoot(conn);
+    const query = `'${root}' in parents and mimeType='${FOLDER}' and trashed=false`;
+    const r = await api(conn, '/drive/v3/files?spaces=drive&pageSize=200&orderBy=createdTime&fields=files(id,name)&q=' + encodeURIComponent(query));
+    const list = [];
+    const seen = new Set();
+    for (const f of r.files || []) if (!seen.has(f.name)) { seen.add(f.name); list.push({ id: f.id, name: f.name }); }
+    if (!seen.has(CONFIG.INBOX)) list.unshift({ id: await makeFolder(conn, CONFIG.INBOX, root), name: CONFIG.INBOX });
+    return list;
+  },
+  async createFolder(conn, name) {
+    const root = await ensureRoot(conn);
+    const id = (await findFolder(conn, name, root)) || (await makeFolder(conn, name, root));
+    return { id, name };
+  },
+  // 月ごとのフォルダ（無ければ作る）
+  async ensureChild(conn, folderId, name) {
+    const key = folderId + '/' + name;
+    if (childCache.has(key)) return { id: childCache.get(key) };
+    let id;
+    try { id = (await findFolder(conn, name, folderId)) || (await makeFolder(conn, name, folderId)); }
+    catch (e) { if (e instanceof ApiError && e.status === 404) throw new NoFolder(); throw e; }
+    childCache.set(key, id);
+    return { id };
+  },
+  // meta = {id（通し番号）, name, type}。hooks = { session: 前回の受付, setSession(s), progress(送った, 全部) }
+  async upload(conn, folderId, blob, meta, hooks = {}) {
+    const type = meta.type || blob.type || 'application/octet-stream';
+    const fileMeta = { name: meta.name, parents: [folderId], mimeType: type, appProperties: { dccId: meta.id } };
+    const total = blob.size;
+    if (total <= CONFIG.SIMPLE_MAX) {
+      const { boundary, body } = multipart(fileMeta, blob, type);
+      try {
+        const r = await api(conn, '/upload/drive/v3/files?uploadType=multipart&fields=id', {
+          method: 'POST', headers: { 'Content-Type': `multipart/related; boundary=${boundary}` }, body,
+        });
+        if (hooks.progress) hooks.progress(total, total);
+        return { remoteId: r.id };
+      } catch (e) { if (e instanceof ApiError && e.status === 404) throw new NoFolder(); throw e; }
+    }
+    // 分けて送る: 前回の受付があれば「どこまで届いたか」を聞いて続きから
+    let url = hooks.session && hooks.session.url, offset = 0;
+    if (url) {
+      const r = await put(url, { 'Content-Range': `bytes */${total}` });
+      if (r.status === 200 || r.status === 201) { const j = await r.json(); return { remoteId: j.id }; }
+      if (r.status === 308) offset = nextOffset(r);
+      else url = null;   // 受付が切れていたら作り直す
+    }
+    if (!url) {
+      const r = await api(conn, '/upload/drive/v3/files?uploadType=resumable&fields=id', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': type, 'X-Upload-Content-Length': String(total) },
+        body: JSON.stringify(fileMeta),
+      }, true);
+      if (r.status === 404) throw new NoFolder();
+      if (!r.ok) await check(conn, r);
+      url = r.headers.get('Location');
+      if (!url) throw new OtherError('分けて送る受付ができませんでした');
+      if (hooks.setSession) await hooks.setSession({ url, total });
+      offset = 0;
+    }
+    let stuck = 0;
+    while (offset < total) {
+      const end = Math.min(total, offset + CONFIG.CHUNK);
+      const r = await put(url, { 'Content-Range': `bytes ${offset}-${end - 1}/${total}` }, blob.slice(offset, end));
+      if (r.status === 308) {
+        const n = nextOffset(r);
+        stuck = n > offset ? 0 : stuck + 1;
+        if (stuck >= 3) throw new NetError('送っても届いていません');
+        offset = n;
+        if (hooks.progress) hooks.progress(offset, total);
+        continue;
+      }
+      if (r.status === 200 || r.status === 201) {
+        const j = await r.json();
+        if (hooks.progress) hooks.progress(total, total);
+        return { remoteId: j.id };
+      }
+      if (r.status === 404 || r.status === 410) { if (hooks.setSession) await hooks.setSession(null); throw new NetError('受付が切れました。最初から送り直します'); }
+      if (r.status >= 500) throw new NetError('相手が混んでいます（' + r.status + '）');
+      await check(conn, r);
+    }
+    throw new NetError('送り終わりを確かめられませんでした');
+  },
+  // この通し番号のファイルが、もう届いていないか（二重に上げないため。7-3）
+  async exists(conn, id) {
+    const query = `appProperties has { key='dccId' and value='${q(id)}' } and trashed=false`;
+    const r = await api(conn, '/drive/v3/files?spaces=drive&pageSize=1&fields=files(id)&q=' + encodeURIComponent(query));
+    return !!(r.files && r.files.length);
+  },
+  folderUrl(conn, folderId) { return 'https://drive.google.com/drive/folders/' + encodeURIComponent(folderId); },
+  disconnect(conn) {
+    const t = getTok(conn);
+    try { if (valid(t) && window.google && google.accounts && google.accounts.oauth2) google.accounts.oauth2.revoke(t.access_token, () => {}); } catch {}
+    clearTok(conn);
+  },
+};

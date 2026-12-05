@@ -1,0 +1,30 @@
+// 画面の小道具
+export const $ = (id) => document.getElementById(id);
+
+// 要素を作る: el('button', { class: 'mini', text: '上へ', onclick }, 子…)
+export function el(tag, props = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (v == null || v === false) continue;
+    if (k === 'class') e.className = v;
+    else if (k === 'text') e.textContent = v;
+    else if (k.startsWith('on')) e[k] = v;
+    else if (k === 'checked' || k === 'disabled' || k === 'selected' || k === 'hidden') e[k] = !!v;
+    else e.setAttribute(k, v === true ? '' : v);
+  }
+  for (const c of kids.flat()) if (c != null && c !== false) e.append(c);
+  return e;
+}
+
+// 確かめの窓。はいなら true
+export function confirmBox(text, yes = 'はい', danger = true) {
+  return new Promise((res) => {
+    $('cfText').textContent = text;
+    $('cfYes').textContent = yes;
+    $('cfYes').className = 'btn' + (danger ? ' danger' : '');
+    $('confirm').hidden = false;
+    const close = (v) => { $('confirm').hidden = true; $('cfYes').onclick = $('cfNo').onclick = null; res(v); };
+    $('cfYes').onclick = () => close(true);
+    $('cfNo').onclick = () => close(false);
+  });
+}
