@@ -21,9 +21,11 @@ const extOf = (name) => { const m = /\.([A-Za-z0-9]{1,5})$/.exec(name || ''); re
 export const kindOf = (type) => (type || '').split('/')[0];
 const KIND_NAME = { image: '画像', video: '動画', audio: '音声' };
 
-// 選択画面に出す種類。［＋ 写真・動画］は写真と動画だけを指定する（Android はいつもの写真の選択画面＝候補が一覧で並ぶ画面を出す）。
-// ［＋ ファイル］は種類を指定しない（Android の標準のファイルの画面。何でも選べる）
-export const acceptAttr = (kind) => (kind === 'media' ? 'image/*,video/*' : '');
+// 選択画面に出す種類（2026-12-05 Xperia の Chrome で確かめた）
+// ［＋ 写真・動画］: 写真と動画だけを指定 → いつもの写真の選択画面（候補が一覧で並ぶ）
+// ［＋ ファイル］: 写真・動画以外の全部を指定 → 振り分けを挟まずに Android 標準の「ファイル」の画面が開く
+//   （何も指定しない・すべてを指定・写真や動画を混ぜると、カメラと「写真と動画」の振り分けの画面になる）
+export const acceptAttr = (kind) => (kind === 'media' ? 'image/*,video/*' : 'application/*,text/*,audio/*,font/*,model/*,message/*');
 
 let adding = 0;
 export const addingCount = () => adding;

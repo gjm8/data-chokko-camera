@@ -255,7 +255,7 @@ def scenario_fresh(browser):
     page.wait_for_function("window.__dcc.outbox.drafts().length === 5 && window.__dcc.outbox.drafts().every(i => !i.saving)", timeout=60000)
     with page.expect_file_chooser() as fc:
         page.click("#addFile")
-    check("［＋ ファイル］の選択画面は種類を指定しない（何でも選べる）", (page.get_attribute("#pickInput", "accept") or "") == "")
+    check("［＋ ファイル］の選択画面は写真・動画以外の全部（標準のファイルの画面が開くように）", page.get_attribute("#pickInput", "accept") == "application/*,text/*,audio/*,font/*,model/*,message/*")
     fc.value.set_files([str(pick / "voice.m4a")])
     page.wait_for_function("window.__dcc.outbox.drafts().length === 6 && window.__dcc.outbox.drafts().every(i => !i.saving)", timeout=60000)
     check("選び足すと一覧に増える（5件 → 6件）・画面はそのまま", page.is_visible("#batch") and len(page.query_selector_all("#grid .cell")) == 6)
