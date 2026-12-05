@@ -1,6 +1,6 @@
 // バージョンと既定の値（仕様書_製品.md 6 節）
 export const CONFIG = {
-  VERSION: '0.5.0',
+  VERSION: '0.5.1',
   // Google Cloud（プロジェクト data-chokko-camera）の OAuth クライアントID。秘密の値ではない
   CLIENT_ID: '73917303414-3d4rbe7ifl904r77kv79lq1csa7smura.apps.googleusercontent.com',
   SCOPE: 'https://www.googleapis.com/auth/drive.file',
