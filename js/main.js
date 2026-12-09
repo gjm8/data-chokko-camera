@@ -8,6 +8,7 @@ import { connectorOf } from './connectors/index.js';
 import { preloadGis } from './connectors/gdrive.js';
 import { login, refreshConn, onSession } from './session.js';
 import { $ } from './ui/common.js';
+import { isApp } from './platform.js';
 import * as capture from './ui/capture.js';
 import { bindReview, renderBatch, refreshViewer } from './ui/review.js';
 import { bindDests, renderDests, onDestChange } from './ui/dests.js';
@@ -63,14 +64,14 @@ async function boot() {
     if (outbox.busy() || capture.isCapturing()) { ev.preventDefault(); ev.returnValue = ''; }
   });
 
-  // 電波が無くても開けるように（sw.js）。https か localhost のときだけ
-  if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+  // 電波が無くても開けるように（sw.js）。https か localhost のときだけ。アプリは中に全部持っているので要らない
+  if (!isApp && 'serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
     navigator.serviceWorker.register('sw.js').catch(() => {});
   }
   await askPersist();
   const info = await storageInfo();
   if (info.free != null && info.free < CONFIG.LOW_STORAGE) outbox.note('スマホの空きが少なくなっています。撮りためたものを送るか、空きを作ってください');
-  window.__dcc = { settings, outbox, currentDest };   // 試験と実機の確認用（中身を読むだけ）
+  window.__dcc = { settings, outbox, currentDest, isApp, camera };   // 試験と実機の確認用（中身を読むだけ）
 }
 
 boot();

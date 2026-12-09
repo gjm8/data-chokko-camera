@@ -8,7 +8,7 @@ const FILES = [
   './', 'index.html', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png',
   'js/main.js', 'js/config.js', 'js/settings.js', 'js/db.js', 'js/outbox.js', 'js/photo.js', 'js/pick.js',
   'js/templates.js', 'js/hooks.js', 'js/session.js',
-  'js/camera/index.js', 'js/camera/web.js',
+  'js/platform.js', 'js/camera/index.js', 'js/camera/web.js', 'js/camera/native.js',
   'js/connectors/index.js', 'js/connectors/errors.js', 'js/connectors/gdrive.js',
   'js/ui/common.js', 'js/ui/capture.js', 'js/ui/review.js', 'js/ui/dests.js', 'js/ui/settings.js', 'js/ui/setup.js', 'js/ui/nav.js', 'js/ui/waiting.js',
 ];

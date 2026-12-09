@@ -24,3 +24,7 @@ git clone https://github.com/gjm8/data-chokko-camera.git
 `js/config.js` の `VERSION` を上げておくと、スマホで新しいバージョンが読み込まれたかを画面右下で確かめられる。
 部品（`js/` のファイル）を足したら、`sw.js` の `FILES` にも足す。
 試験の回し方は `tests/README.md`。
+
+## Android アプリ
+
+同じ画面とプログラムを Capacitor で包んだもの。組み立て方は `app/README.md`（`bash app/build.sh`）。アプリのときだけ、カメラとログインがスマホ本来の仕組みになる（`js/platform.js`）。

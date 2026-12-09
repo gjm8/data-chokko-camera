@@ -1,8 +1,10 @@
-// つなぎ先: Google ドライブ（Web）。仕様書_製品.md 6-4
+// つなぎ先: Google ドライブ（Web と Android アプリ）。仕様書_製品.md 6-4・10 節
+// アプリでは、ログインだけが違う: スマホの Google アカウントの許可を、Android 公式の仕組み（DriveAuth・app/java/DriveAuthPlugin.java）で窓を出さずに取る
 // ログインは Google Identity Services のトークン方式（1時間の許可）・権限は drive.file だけ・親フォルダ「データ直行カメラ」
 // パイロット版から変えた点: 必ず作るのは「未整理」だけ／通し番号を appProperties に付ける／5MB を超えるものは分けて送る（resumable）
 import { CONFIG } from '../config.js';
 import { LoginNeeded, NetError, NoFolder, OtherError } from './errors.js';
+import { isApp, plugin } from '../platform.js';
 
 const FOLDER = 'application/vnd.google-apps.folder';
 const API = 'https://www.googleapis.com';
@@ -11,6 +13,29 @@ const getTok = (conn) => { try { return JSON.parse(localStorage.getItem(tokKey(c
 const setTok = (conn, t) => { try { localStorage.setItem(tokKey(conn), JSON.stringify(t)); } catch {} };
 const clearTok = (conn) => { try { localStorage.removeItem(tokKey(conn)); } catch {} };
 const valid = (t) => !!(t && t.access_token && t.expires_at - 60 * 1000 > Date.now());
+
+/* ---- アプリのログイン ---- */
+// 一度許可したか（したなら、あとは窓なしで取れる）。許可が取り消されたら false に戻す
+const grantKey = (conn) => tokKey(conn) + '.granted';
+const granted = (conn) => { try { return localStorage.getItem(grantKey(conn)) === '1'; } catch { return false; } };
+const setGranted = (conn, v) => { try { v ? localStorage.setItem(grantKey(conn), '1') : localStorage.removeItem(grantKey(conn)); } catch {} };
+// interactive: 窓が要るときに窓を出す（ボタンから）。false なら出さずに、要るなら LoginNeeded
+async function appToken(conn, interactive) {
+  const A = await plugin('DriveAuth');
+  let r;
+  try { r = await A.getToken({ interactive }); }
+  catch (e) { throw new LoginNeeded('ログインできませんでした（' + ((e && e.message) || e) + '）'); }
+  if (!r || !r.token) { setGranted(conn, false); throw new LoginNeeded(); }
+  setTok(conn, { access_token: r.token, expires_at: Date.now() + 50 * 60 * 1000 });   // 残りの時間は返らないので、短めに見ておく（切れたら 401 で取り直す）
+  setGranted(conn, true);
+  return r.token;
+}
+async function accessToken(conn) {
+  const t = getTok(conn);
+  if (valid(t)) return t.access_token;
+  if (isApp) return appToken(conn, false);
+  throw new LoginNeeded();
+}
 const q = (s) => s.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 
 class ApiError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
@@ -53,7 +78,7 @@ function loadGis() {
   document.head.append(s);
 }
 // 押したときにすぐ窓を開けるように、起動時に呼んでおく
-export function preloadGis() { loadGis(); window.addEventListener('online', loadGis); }
+export function preloadGis() { if (isApp) return; loadGis(); window.addEventListener('online', loadGis); }
 
 /* ---- 通信（時間切れつき）。答えを最後まで受け取ってから返す。切れた・時間切れは「つながらない」にする ---- */
 const netError = (timedOut) => new NetError(timedOut ? '時間内に答えがありませんでした' : navigator.onLine === false ? '電波がありません' : 'つながりません');
@@ -102,11 +127,16 @@ function check(conn, r) {
   throw new OtherError('理由: ' + msg);
 }
 // how.big: ファイルの中身を送る／how.raw: 答えをそのまま返す（失敗の見分けは呼んだ側でする）
-async function api(conn, path, opts = {}, how = {}) {
-  const t = getTok(conn);
-  if (!valid(t)) throw new LoginNeeded();
-  const o = { ...opts, headers: { Authorization: 'Bearer ' + t.access_token, ...(opts.headers || {}) } };
+async function api(conn, path, opts = {}, how = {}, again = false) {
+  const tok = await accessToken(conn);
+  const o = { ...opts, headers: { Authorization: 'Bearer ' + tok, ...(opts.headers || {}) } };
   const r = await (how.big ? sendBody : request)(API + path, o);
+  if (r.status === 401 && isApp && !again) {
+    // アプリ: 端末の控えのトークンが使えなくなっていた。捨てて、窓なしで取り直して1回だけやり直す
+    clearTok(conn);
+    try { await (await plugin('DriveAuth')).clearToken({ token: tok }); } catch {}
+    return api(conn, path, opts, how, true);
+  }
   return how.raw ? r : check(conn, r);
 }
 async function findFolder(conn, name, parentId) {
@@ -174,6 +204,7 @@ export const gdrive = {
   connect(conn, opts = {}) {
     const t = getTok(conn);
     if (valid(t) && !opts.select) return Promise.resolve(t.access_token);
+    if (isApp) return appToken(conn, true);   // アプリ: 要るときだけ、スマホの許可の画面が出る（アカウントの選び直しはスマホの画面で）
     if (!initGis()) {
       loadGis();
       return Promise.reject(new LoginNeeded(navigator.onLine === false ? '電波がありません。つながってから、もう一度押してください' : 'ログインの準備中です。少し待ってもう一度押してください'));
@@ -188,7 +219,7 @@ export const gdrive = {
     return promise;
   },
   status(conn) {
-    if (!valid(getTok(conn))) return 'needsLogin';
+    if (!valid(getTok(conn)) && !(isApp && granted(conn))) return 'needsLogin';   // アプリで一度許可していれば、窓なしで取れる
     return navigator.onLine === false ? 'offline' : 'ready';
   },
   async whoami(conn) {
@@ -299,7 +330,7 @@ export const gdrive = {
   folderUrl(conn, folderId) { return 'https://drive.google.com/drive/folders/' + encodeURIComponent(folderId); },
   disconnect(conn) {
     const t = getTok(conn);
-    try { if (valid(t) && window.google && google.accounts && google.accounts.oauth2) google.accounts.oauth2.revoke(t.access_token, () => {}); } catch {}
-    clearTok(conn);
+    try { if (!isApp && valid(t) && window.google && google.accounts && google.accounts.oauth2) google.accounts.oauth2.revoke(t.access_token, () => {}); } catch {}
+    clearTok(conn); setGranted(conn, false);
   },
 };

@@ -10,6 +10,7 @@ import { openDestSheet } from './dests.js';
 import { openBatch } from './review.js';
 import { pushScreen, closeScreen } from './nav.js';
 import { askDiscard, openWaiting } from './waiting.js';
+import { isApp } from '../platform.js';
 
 let camera = null, login = () => {};
 export function setup(cam, loginFn) { camera = cam; login = loginFn; }
@@ -21,7 +22,8 @@ function camMessage(kind) {
   if (!kind) { m.hidden = true; return; }
   if (kind === 'unsupported') m.append(el('p', { text: 'このブラウザではカメラを使えません。Chrome で開いてください。' }));
   else if (kind === 'denied') m.append(el('p', {}, el('b', { text: 'カメラが許可されていません' })),
-    el('p', { class: 'sub', text: 'アドレス欄の左のマーク → 権限 → カメラ を「許可」にして、ページを開き直してください。' }));
+    el('p', { class: 'sub', text: isApp ? 'スマホの設定 → アプリ → データ直行カメラ → 権限 → カメラ を「許可」にして、アプリを開き直してください。'
+      : 'アドレス欄の左のマーク → 権限 → カメラ を「許可」にして、ページを開き直してください。' }));
   else m.append(el('p', {}, el('b', { text: 'カメラを開けませんでした' })), el('p', { class: 'sub', text: kind }),
     el('button', { class: 'big', type: 'button', text: 'もう一度', onclick: () => startCamera() }));
   m.hidden = false;
@@ -33,10 +35,23 @@ export async function startCamera() {
 }
 export function stopCamera() { camera.stop(); updateShutter(); }
 
+/* ---- ライト（使える機種・アプリだけ。仕様書_製品.md 6-5） ---- */
+function renderTorch() {
+  const b = $('torch');
+  b.hidden = !(camera.ready && camera.caps().torch);
+  b.classList.toggle('on', !!camera.torchOn);
+  b.setAttribute('aria-pressed', String(!!camera.torchOn));
+}
+async function toggleTorch(ev) {
+  ev.stopPropagation();
+  try { await camera.setTorch(!camera.torchOn); } catch (e) { outbox.note('ライトを点けられませんでした'); }
+  renderTorch();
+}
+
 // 映像を押したら、丸い印を出してピントを合わせ直す
 function onFinderTap(ev) {
   if (!camera.ready || !$('camMsg').hidden || !$('loginCard').hidden) return;
-  if (ev.target.closest && ev.target.closest('#queue, #strip')) return;
+  if (ev.target.closest && ev.target.closest('#queue, #strip, #torch')) return;
   const r = $('finder').getBoundingClientRect();
   const x = ev.clientX - r.left, y = ev.clientY - r.top;
   const ring = $('focusRing');
@@ -50,6 +65,7 @@ let capturing = false;   // きれいな写真を撮っている最中（約1秒
 export function updateShutter() {
   const S = settings();
   $('shutter').disabled = !camera.ready || capturing || (S.mode === 'burst' && outbox.drafts().length >= CONFIG.MAX_BATCH);
+  renderTorch();
 }
 export function renderMode() {
   const burst = settings().mode === 'burst';
@@ -83,6 +99,7 @@ function placeReviewPic() {
   pic.style.top = r.top + 'px'; pic.style.height = r.height + 'px';
 }
 function shootSingle() {
+  $('quick').width = 0;   // 前の絵を残さない（アプリでは絵を取らず、後ろの映像を見せる）
   camera.grabFrame($('quick'));
   flash();
   const cur = newShot();
@@ -135,7 +152,8 @@ function shootBurst() {
   if (outbox.drafts().length >= CONFIG.MAX_BATCH) { outbox.note(CONFIG.MAX_BATCH + '件までです。［確認する］から送ってください'); return; }
   const it = newShot();
   const c = document.createElement('canvas');
-  if (camera.grabFrame(c, CONFIG.THUMB_W)) it.thumb = c.toDataURL('image/jpeg', 0.7);   // 押した瞬間の絵をすぐ出す（一覧の絵は、写真ができてから作る）
+  // 押した瞬間の絵をすぐ出す（一覧の絵は、写真ができてから作る）。アプリでは少しあとに届く
+  Promise.resolve(camera.grabFrame(c, CONFIG.THUMB_W)).then((ok) => { if (ok && !it.thumb) { it.thumb = c.toDataURL('image/jpeg', 0.7); renderStrip(); } });
   flash();
   it.blobP = startCapture().then((blob) => {
     // 小さい絵を、送る写真そのものから作り直す（一覧で見えるものと送るものを同じにする）
@@ -256,6 +274,7 @@ export function bindCapture(openSettings) {
   $('retake').onclick = closeReview;
   $('send').onclick = onSend;
   $('finder').addEventListener('click', onFinderTap);
+  $('torch').onclick = toggleTorch;
   $('account').onclick = accountClicked;
   $('loginBtn').onclick = () => { if (settings().connections.length) accountClicked(); else openSettings(); };
 }

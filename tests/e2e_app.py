@@ -867,6 +867,133 @@ def scenario_stop(browser):
     ctx.close()
 
 
+FAKE_APP = """
+(() => {
+  // Android アプリのふり（js/platform.js が見る window.Capacitor と、スマホの部品の偽物）。本物の動きは 2026-12-09 に Xperia で確かめた
+  const L = (window.__appLog = []);
+  const S = (window.__appState = { n: 0, tok: 0, torch: 'off', box: null });
+  const granted = () => localStorage.getItem('__granted') === '1';
+  const CameraPreview = {
+    async checkPermissions() { return { camera: localStorage.getItem('__camDenied') ? 'denied' : 'granted' }; },
+    async requestPermissions() { return { camera: localStorage.getItem('__camDenied') ? 'denied' : 'granted' }; },
+    async start(o) { L.push(['start', o.y, o.width, o.height]); S.box = o; },
+    async getPreviewSize() { return { x: S.box.x, y: S.box.y + 24, width: S.box.width, height: S.box.height }; },   // 本物は上端をステータスバーのぶん二重に足す
+    async stop() { L.push(['stop']); },
+    async setFocus(p) { L.push(['focus', p.x, p.y]); },
+    async setFlashMode(o) { S.torch = o.flashMode; },
+    async capture(o) { L.push(['capture', o.orientation]); return { value: '/data/cache/' + (++S.n) + '.jpg' }; },
+    async deleteFile(o) { L.push(['delete', o.path]); },
+  };
+  const DriveAuth = {
+    async getToken(o) { L.push(['token', !!o.interactive]); if (!granted() && !o.interactive) return { needsLogin: true };
+      const shown = !granted(); localStorage.setItem('__granted', '1'); return { token: 'app-' + (++S.tok), shownWindow: shown }; },
+    async clearToken(o) { L.push(['clear', o.token]); },
+  };
+  window.Capacitor = { isNativePlatform: () => true, getPlatform: () => 'android', Plugins: { CameraPreview, DriveAuth },
+    convertFileSrc: (p) => 'https://gjm8.github.io/__appfile' + p };
+  window.__swCalls = 0;
+  if (navigator.serviceWorker) navigator.serviceWorker.register = () => { window.__swCalls++; return Promise.resolve(); };
+})();
+"""
+
+
+def scenario_app(browser):
+    """Android アプリのとき（v0.6.0）: スマホ本来のカメラとログインの部品を使う（偽物で、本物にはつながない）"""
+    from PIL import Image
+    import io
+    buf = io.BytesIO()
+    Image.new("RGB", (600, 800), (40, 120, 200)).save(buf, "JPEG", quality=85)
+    photo = buf.getvalue()
+    drive = FakeDrive(OUT)
+    ctx, page, errors = new_page(browser, drive, init=FAKE_APP, patch=FAST)
+    gis = []
+    ctx.route(re.compile(r"^https://accounts\.google\.com/.*"), lambda r: (gis.append(r.request.url), r.abort()))
+    ctx.route(re.compile(r"^https://gjm8\.github\.io/__appfile/.*"), lambda r: r.fulfill(body=photo, content_type="image/jpeg"))
+    log = lambda: page.evaluate("window.__appLog.splice(0)")   # noqa: E731
+
+    def setup():
+        quick_setup(page)
+        page.wait_for_function("window.__dcc && window.__dcc.camera.ready", timeout=10000)
+        L = log()
+        return (page.evaluate("window.__dcc.isApp") and ["token", True] in L and "ログイン中" in page.inner_text("#account")
+                and page.evaluate("document.documentElement.classList.contains('nativeCam')") and page.is_visible("#torch")
+                and not gis and page.evaluate("window.__swCalls") == 0), (L, gis)
+    step("アプリ: はじめての設定で一度だけ許可の画面を出してつなぎ、ログインの部品（Web 用）や sw.js は使わない", setup)
+
+    def place():
+        first = page.evaluate("localStorage.getItem('dcc2.camDy')")
+        page.reload(); page.wait_for_function("window.__dcc && window.__dcc.camera.ready", timeout=10000)
+        L = log(); starts = [x for x in L if x[0] == "start"]
+        top = page.evaluate("document.getElementById('camHole').getBoundingClientRect().top")
+        return first == "24" and len(starts) == 1 and abs(starts[0][1] - (top - 24)) <= 1 and abs(starts[0][2] * 4 / 3 - starts[0][3]) <= 2, (first, starts, top)
+    step("アプリ: 映像のずれを1回目に測って直し、次からは開き直さない。映像は写真と同じ 3:4", place)
+
+    def focus_torch():
+        box = page.locator("#finder").bounding_box()
+        page.mouse.click(box["x"] + box["width"] * 0.25, box["y"] + box["height"] * 0.75)
+        page.click("#torch"); page.wait_for_timeout(200)
+        on = page.evaluate("window.__appState.torch") == "torch" and "on" in page.get_attribute("#torch", "class")
+        page.click("#torch"); page.wait_for_timeout(200)
+        off = page.evaluate("window.__appState.torch") == "off"
+        f = [x for x in log() if x[0] == "focus"]
+        return on and off and f and abs(f[0][1] - 0.25) < 0.02 and abs(f[0][2] - 0.75) < 0.02, (on, off, f)
+    step("アプリ: 押した所にピント（0〜1 の位置で渡す）・ライトの入り切り", focus_torch)
+
+    def shoot():
+        n = len(drive.uploads())
+        shoot_send(page); wait_idle(page)
+        L = log(); up = drive.uploads()[n:]
+        return (len(up) == 1 and drive.data(up[0]) == photo and ["capture", "preview"] in L and any(x[0] == "delete" for x in L)), L
+    step("アプリ: 撮った写真（向きは画面に合わせる）がそのまま届き、一時ファイルは消す", shoot)
+
+    def burst():
+        n = len(drive.uploads())
+        page.click("#modeBtn")
+        for _ in range(2):
+            page.wait_for_function(READY, timeout=10000); page.click("#shutter")
+        page.wait_for_function("window.__dcc.outbox.drafts().length === 2 && window.__dcc.outbox.drafts().every(i => i.saved && !i.saving && i.view)", timeout=15000)
+        page.click("#batchBtn"); page.click("#batchSend"); wait_idle(page); page.click("#modeBtn")
+        return len(drive.uploads()) == n + 2, len(drive.uploads()) - n
+    step("アプリ: 連続で撮って送れる（一覧の絵は写真から作る）", burst)
+
+    def silent():
+        log(); n = len(drive.uploads())
+        page.evaluate("() => { const k = 'dcc2.gdrive.c1', t = JSON.parse(localStorage.getItem(k)); t.expires_at = Date.now() - 1000; localStorage.setItem(k, JSON.stringify(t)); }")
+        shoot_send(page); wait_idle(page)
+        L = log()
+        return len(drive.uploads()) == n + 1 and ["token", False] in L and ["token", True] not in L and "ログインが切れています" not in page.inner_text("#queue"), L
+    step("アプリ: 1時間の許可が切れても、窓を出さずに取り直して送る", silent)
+
+    def unauth():
+        log(); n = len(drive.uploads())
+        drive.unauth_next = 1
+        shoot_send(page); wait_idle(page)
+        L = log()
+        return len(drive.uploads()) == n + 1 and any(x[0] == "clear" for x in L) and "ログインが切れています" not in page.inner_text("#queue"), L
+    step("アプリ: 許可が使えなくなっていたら（401）、捨てて取り直し、そのまま送る", unauth)
+
+    def revoked():
+        n = len(drive.uploads())
+        page.evaluate("() => { localStorage.removeItem('__granted'); localStorage.removeItem('dcc2.gdrive.c1'); localStorage.removeItem('dcc2.gdrive.c1.granted'); }")
+        page.reload(); page.wait_for_function("window.__dcc && window.__dcc.camera.ready", timeout=10000)
+        log(); shoot_send(page); wait_idle(page)
+        L = log()
+        return len(drive.uploads()) == n + 1 and ["token", True] in L, (len(drive.uploads()) - n, L)
+    step("アプリ: スマホで許可が取り消されていたら、［送る］を押したときに許可の画面を出して送る", revoked)
+
+    def denied():
+        page.evaluate("localStorage.setItem('__camDenied', '1')")
+        page.reload(); page.wait_for_function("window.__dcc", timeout=10000)
+        page.wait_for_selector("#camMsg:not([hidden])", timeout=10000)
+        t = page.inner_text("#camMsg")
+        page.evaluate("localStorage.removeItem('__camDenied')")
+        return "スマホの設定" in t and page.is_hidden("#torch") and not page.evaluate("document.documentElement.classList.contains('nativeCam')"), t
+    step("アプリ: カメラが許可されていなければ、スマホの設定での直し方を出す", denied)
+    check("ページのエラーなし（アプリ）", not errors, "; ".join(errors))
+    page.screenshot(path=str(OUT / "14_app.png"))
+    ctx.close()
+
+
 def scenario_storage(browser):
     """端末に保存できないとき（レビュー #2 #5 #6）"""
     drive = FakeDrive(OUT)
@@ -1079,7 +1206,7 @@ def main():
     with sync_playwright() as p:
         browser = p.chromium.launch(channel="chrome", headless=False, args=[
             "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"])
-        for sc in (scenario_fresh, scenario_pilot, scenario_cellular, scenario_reopen, scenario_net, scenario_discard, scenario_stop, scenario_storage, scenario_login_parts):
+        for sc in (scenario_fresh, scenario_pilot, scenario_cellular, scenario_reopen, scenario_net, scenario_discard, scenario_stop, scenario_app, scenario_storage, scenario_login_parts):
             if only and sc.__name__ not in only:
                 continue
             try:

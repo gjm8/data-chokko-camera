@@ -1,0 +1,12 @@
+{
+  "name": "data-chokko-camera-app",
+  "version": "0.6.0",
+  "private": true,
+  "description": "データ直行カメラの Android アプリを組み立てるための部品の一覧（build.sh が使う）",
+  "dependencies": {
+    "@capacitor/android": "9.1.1",
+    "@capacitor/cli": "9.1.1",
+    "@capacitor/core": "9.1.1",
+    "@capgo/camera-preview": "8.15.8"
+  }
+}

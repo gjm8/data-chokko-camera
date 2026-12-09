@@ -57,6 +57,16 @@
   #video { width: 100%; height: 100%; object-fit: contain; display: block; }
   #flash { position: absolute; inset: 0; background: #fff; opacity: 0; pointer-events: none; transition: opacity .25s; }
   #flash.on { opacity: .7; transition: none; }
+  /* アプリ: スマホ本来のカメラの映像はページの後ろに出るので、映像の所を透かす */
+  html.nativeCam, html.nativeCam body, html.nativeCam #app, html.nativeCam #finder { background: transparent; }
+  html.nativeCam #video { visibility: hidden; }
+  #camHole { display: none; }
+  html.nativeCam #review { background: transparent; }   /* 写真ができるまで、写真の所から後ろの映像が見える */
+  html.nativeCam #review .pic { box-shadow: 0 0 0 9999px #000; }
+  html.nativeCam #camHole { display: block; position: absolute; pointer-events: none; box-shadow: 0 0 0 9999px #000; }
+  #torch { position: absolute; right: 10px; bottom: 70px; z-index: 4; width: 48px; height: 48px; border-radius: 50%; border: 1px solid rgba(255,255,255,.5);
+    background: rgba(15,17,19,.55); font-size: 22px; line-height: 1; display: flex; align-items: center; justify-content: center; }
+  #torch.on { background: #fde68a; border-color: #fde68a; }
   #focusRing { position: absolute; width: 76px; height: 76px; margin: -38px 0 0 -38px; border: 2px solid #fff;
     border-radius: 50%; pointer-events: none; opacity: 0; }
   #focusRing.on { animation: focus 1.4s ease-out forwards; }
@@ -240,6 +250,7 @@
     <ul id="queue" aria-live="polite"></ul>
     <div id="strip" hidden></div>
     <div id="hint">画面を押すとピントを合わせ直します</div>
+    <button id="torch" type="button" aria-label="ライト" title="ライト" hidden>💡</button>
     <div class="overlay" id="camMsg" hidden></div>
     <div class="overlay" id="loginCard" hidden>
       <p><b>はじめに Google でログインしてください</b></p>

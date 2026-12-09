@@ -1,0 +1,6 @@
+{
+  "appId": "com.gjm8.chokkocamera",
+  "appName": "データ直行カメラ",
+  "webDir": "www",
+  "android": { "backgroundColor": "#0f1113" }
+}
