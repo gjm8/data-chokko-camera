@@ -230,11 +230,12 @@ export async function toInbox(id) {
   it.destId = ib.id; it.destName = ib.name; it.state = 'queued'; it.tries = 0; it.folderRetried = false;
   await keep(it); emit(); kick();
 }
-// 「送れませんでした」を、送らずに消す（画面の［消す］から。確かめの窓は画面側で出す）
+// 送れなかったもの・待っているものを、送らずに消す（ui/waiting.js から。確かめの窓は画面側で出す）。消せたら true。送っている最中・送り終えたものは消さない
 export async function discard(id) {
   const it = items.get(id);
-  if (!it || it.state !== 'failed') return;
+  if (!it || it.state === 'sending' || it.state === 'draft') return false;
   items.delete(id); emit(); await forget(id);
+  return true;
 }
 export async function clearAll() { items.clear(); await db.clear(); emit(); }
 export const busy = () => list().some((i) => i.saving || !i.saved);   // 端末に保存し終えていないものがあるか

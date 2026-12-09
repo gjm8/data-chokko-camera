@@ -742,6 +742,123 @@ def scenario_discard(browser):
     ctx.close()
 
 
+def scenario_stop(browser):
+    """送信を待っているものをやめる（v0.5.8）: 1件は確かめの窓、2件以上は一覧から"""
+    row_ok = """() => { const li = document.querySelector('#queue li.wait'), r = li.getBoundingClientRect();
+        const bs = [...li.querySelectorAll('button')].map(b => b.getBoundingClientRect());
+        return bs.length === 2 && bs.every(b => b.left >= r.left && b.right <= r.right + 0.5) && li.querySelector('.nm').getBoundingClientRect().width >= 150; }"""
+    # ---- Wi-Fi 待ち（1件） ----
+    drive = FakeDrive(OUT)
+    init = "Object.defineProperty(navigator, 'connection', { get: () => ({ type: 'cellular', addEventListener() {} }) });"
+    ctx, page, errors = new_page(browser, drive, init=init, patch=FAST)
+    quick_setup(page)
+
+    def wifi():
+        big = OUT / "pick" / "stop.mp4"
+        big.parent.mkdir(exist_ok=True)
+        big.write_bytes(os.urandom(21 * MB))
+        page.click("#pickBtn")
+        page.set_input_files("#pickInput", [str(big)])
+        page.wait_for_function("window.__dcc.outbox.drafts().length === 1 && window.__dcc.outbox.drafts().every(i => !i.saving)", timeout=30000)
+        page.click("#batchSend")
+        page.wait_for_selector("#queue li.wait:has-text('Wi-Fi を待っています')", timeout=15000)
+        page.screenshot(path=str(OUT / "10_stop_wifi.png"))
+        layout = page.evaluate(row_ok)
+        page.click("#queue li.wait button:has-text('やめる')")
+        text = page.inner_text("#cfText")
+        page.screenshot(path=str(OUT / "13_stop_confirm.png"))
+        label = page.inner_text("#cfNo")
+        page.click("#cfNo")
+        kept = page.evaluate("window.__dcc.outbox.list().length") == 1
+        page.click("#queue li.wait button:has-text('やめる')")
+        page.click("#cfYes")
+        page.wait_for_function("window.__dcc.outbox.list().length === 0", timeout=5000)
+        page.reload(); page.wait_for_function("window.__dcc", timeout=15000); page.wait_for_timeout(800)
+        gone = page.evaluate("window.__dcc.outbox.list().length") == 0
+        return label == "消さない" and layout and kept and gone and "元のファイルは消えません" in text and not drive.uploads(), (layout, kept, gone, text)
+    step("Wi-Fi を待っている動画を［やめる］で消せる（窓で［消さない］なら残る）", wifi)
+    ctx.close()
+
+    # ---- 電波待ち（3件のうち1件だけ） ----
+    drive = FakeDrive(OUT)
+    ctx, page, errors = new_page(browser, drive, patch=FAST)
+    quick_setup(page)
+
+    def wait_net(n):
+        ctx.set_offline(True); drive.offline = True
+        for _ in range(n):
+            shoot_send(page)
+            page.wait_for_timeout(1100)     # 名前（秒）を変える
+        page.wait_for_function(f"window.__dcc.outbox.list().filter(i => i.state === 'waitNet').length === {n}", timeout=15000)
+
+    def some():
+        wait_net(3)
+        names = page.evaluate("window.__dcc.outbox.list().map(i => i.name)")
+        page.click("#queue li.wait button:has-text('やめる')")
+        page.wait_for_selector("#waitSheet:not([hidden])", timeout=3000)
+        page.screenshot(path=str(OUT / "11_stop_list.png"))
+        rows = len(page.query_selector_all("#waitList .wrow"))
+        pics = page.eval_on_selector_all("#waitList .wrow img", "els => els.filter(e => e.naturalWidth > 0).length")
+        page.click(f"#waitList button[aria-label='{names[1]}を消す']")
+        page.click("#cfYes")
+        page.wait_for_function("document.querySelectorAll('#waitList .wrow').length === 2", timeout=5000)
+        page.go_back()
+        page.wait_for_selector("#waitSheet", state="hidden")
+        drive.offline = False; ctx.set_offline(False)
+        wait_idle(page, 20000)
+        sent = sorted(u["name"] for u in drive.uploads())
+        return rows == 3 and pics == 3 and sent == sorted([names[0], names[2]]), (rows, pics, names, sent)
+    step("電波を待っている3件のうち1件だけをやめ、残りの2件は電波が戻ると届く（一覧は戻るキーで閉じる）", some)
+    tidy(page)
+
+    def every():
+        n = len(drive.uploads())
+        wait_net(2)
+        page.click("#queue li.wait button:has-text('やめる')")
+        page.click("#waitAll")
+        page.click("#cfYes")
+        page.wait_for_function("window.__dcc.outbox.list().length === 0", timeout=5000)
+        page.wait_for_timeout(300)
+        closed = page.is_hidden("#waitSheet")
+        drive.offline = False; ctx.set_offline(False)
+        page.wait_for_timeout(1500)
+        return closed and len(drive.uploads()) == n, (closed, len(drive.uploads()) - n)
+    step("［2件とも消す］でまとめてやめられ、一覧が閉じる", every)
+    tidy(page)
+
+    def late():
+        n = len(drive.uploads())
+        wait_net(1)
+        page.click("#queue li.wait button:has-text('やめる')")
+        page.wait_for_selector("#confirm:not([hidden])")
+        drive.offline = False; ctx.set_offline(False)      # 確かめの窓のあいだに電波が戻り、送り終える
+        wait_idle(page, 20000)
+        page.click("#cfYes")
+        page.wait_for_selector("#queue li.note:has-text('消していません')", timeout=5000)
+        return len(drive.uploads()) == n + 1, len(drive.uploads()) - n
+    step("確かめの窓を出しているあいだに送り終えたら、消したことにせず知らせる", late)
+    tidy(page)
+
+    def login():
+        drive.unauth_next = 1
+        n = len(drive.uploads())
+        shoot_send(page)
+        page.wait_for_selector("#queue li.wait button:has-text('ログインして送る')", timeout=15000)
+        page.screenshot(path=str(OUT / "12_stop_login.png"))
+        layout = page.evaluate(row_ok)
+        page.click("#queue li.wait button:has-text('やめる')")
+        page.click("#cfYes")
+        page.wait_for_function("window.__dcc.outbox.list().length === 0", timeout=5000)
+        page.click("#gear")
+        page.click("#settings .item:has-text('Google ドライブ') button:has-text('外す')")
+        page.wait_for_selector("#confirm:not([hidden])", timeout=3000)
+        page.click("#cfNo")
+        return layout and len(drive.uploads()) == n, layout
+    step("ログイン待ちも［やめる］で消せて、つなぎ先を外せるようになる", login)
+    check("ページのエラーなし（やめる）", not errors, "; ".join(errors))
+    ctx.close()
+
+
 def scenario_storage(browser):
     """端末に保存できないとき（レビュー #2 #5 #6）"""
     drive = FakeDrive(OUT)
@@ -944,7 +1061,7 @@ def main():
     with sync_playwright() as p:
         browser = p.chromium.launch(channel="chrome", headless=False, args=[
             "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"])
-        for sc in (scenario_fresh, scenario_pilot, scenario_cellular, scenario_reopen, scenario_net, scenario_discard, scenario_storage, scenario_login_parts):
+        for sc in (scenario_fresh, scenario_pilot, scenario_cellular, scenario_reopen, scenario_net, scenario_discard, scenario_stop, scenario_storage, scenario_login_parts):
             if only and sc.__name__ not in only:
                 continue
             try:

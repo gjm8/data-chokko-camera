@@ -86,9 +86,12 @@
   #queue li button { border: 0; background: var(--ng); border-radius: 6px; padding: 6px 12px; font-weight: 700; font-size: 13px; white-space: nowrap; }
   #queue .wait button { background: var(--accent); }
   #queue .btns { display: flex; gap: 8px; margin-left: auto; }
-  #queue .failed { flex-wrap: wrap; }   /* ボタンが2つか3つ付くので、幅が足りなければ次の段へ */
+  #queue .failed, #queue .wait { flex-wrap: wrap; }   /* ボタンが2つか3つ付くので、幅が足りなければ次の段へ */
   #queue .failed .nm { flex: 1 1 150px; }
+  #queue .wait .nm { flex: 1 1 170px; }
+  #queue .wait .st { display: none; }
   #queue li button.sub2 { background: none; border: 1px solid #7f4a4d; color: #fca5a5; }
+  #queue .wait button.sub2 { border-color: #5b6472; color: var(--text); }
   #queue .msg { display: block; font-size: 12px; color: #fca5a5; white-space: normal; }
   #strip { position: absolute; left: 8px; right: 8px; bottom: 8px; z-index: 2; display: flex; gap: 6px; overflow-x: auto; }
   #strip:not([hidden]) ~ #hint { display: none; }
@@ -159,6 +162,18 @@
   #destSheet p { margin: 0 4px; }
   #destList { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; max-height: 50vh; overflow-y: auto; margin: 12px 0; }
   #destClose { width: 100%; }
+  #waitSheet { position: fixed; inset: 0; z-index: 25; background: rgba(0,0,0,.6); display: flex; align-items: flex-end; }
+  #waitSheet .card { width: 100%; background: var(--panel); border-radius: 16px 16px 0 0; padding: 16px 12px calc(16px + env(safe-area-inset-bottom)); }
+  #waitSheet p { margin: 0 4px; }
+  #waitList { max-height: 50vh; overflow-y: auto; margin: 12px 0; }
+  .wrow { display: flex; align-items: center; gap: 10px; padding: 8px 4px; border-top: 1px solid var(--line); }
+  .wrow:first-child { border-top: 0; }
+  .wrow img, .wrow .ext { flex: 0 0 44px; width: 44px; height: 52px; object-fit: cover; border-radius: 6px; background: #222; }
+  .wrow .ext { display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; color: var(--muted); }
+  .wrow .nm { flex: 1; min-width: 0; font-size: 14px; overflow-wrap: anywhere; }
+  .wrow .nm small { display: block; color: var(--muted); font-size: 12px; }
+  .wrow .mini { border: 1px solid #7f4a4d; background: none; color: #fca5a5; border-radius: 8px; padding: 10px 14px; font-size: 14px; font-weight: 700; white-space: nowrap; }
+  #waitSheet .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 
   /* 大きく見る */
   #viewer { position: fixed; inset: 0; z-index: 14; background: #000; touch-action: pan-y; }
@@ -180,7 +195,7 @@
 
   /* 知らせ（撮る画面が隠れているあいだだけ、手前に出す） */
   #toast { display: none; position: fixed; left: 10px; right: 10px; top: calc(64px + env(safe-area-inset-top)); z-index: 50; flex-direction: column; gap: 6px; pointer-events: none; }
-  body:has(#review:not([hidden]), #batch:not([hidden]), #viewer:not([hidden]), #settings:not([hidden]), #setup:not([hidden])) #toast { display: flex; }
+  body:has(#review:not([hidden]), #batch:not([hidden]), #viewer:not([hidden]), #waitSheet:not([hidden]), #settings:not([hidden]), #setup:not([hidden])) #toast { display: flex; }
   #toast button { pointer-events: auto; text-align: left; font-size: 14px; line-height: 1.6; background: #3a1517; color: #fecaca; border: 1px solid #7f4a4d;
     border-radius: 10px; padding: 10px 14px; box-shadow: 0 4px 16px rgba(0,0,0,.5); }
 
@@ -290,6 +305,17 @@
     <p><b>送り先を選ぶ</b></p>
     <div id="destList"></div>
     <button id="destClose" class="btn sub" type="button">閉じる</button>
+  </div>
+</div>
+
+<div id="waitSheet" hidden>
+  <div class="card">
+    <p><b id="waitTitle"></b></p>
+    <div id="waitList"></div>
+    <div class="row">
+      <button id="waitClose" class="btn sub" type="button">閉じる</button>
+      <button id="waitAll" class="btn danger" type="button"></button>
+    </div>
   </div>
 </div>
 

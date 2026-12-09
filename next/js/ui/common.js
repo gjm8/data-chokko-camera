@@ -18,13 +18,14 @@ export function el(tag, props = {}, ...kids) {
   return e;
 }
 
-// 確かめの窓。はいなら true。戻るキーは［やめる］と同じ
-export function confirmBox(text, yes = 'はい', danger = true) {
+// 確かめの窓。はいなら true。戻るキーは左のボタン（no）と同じ
+export function confirmBox(text, yes = 'はい', danger = true, no = 'やめる') {
   if (isOpen('confirm')) return Promise.resolve(false);
   return new Promise((res) => {
     let answer = false;
     $('cfText').textContent = text;
     $('cfYes').textContent = yes;
+    $('cfNo').textContent = no;
     $('cfYes').className = 'btn' + (danger ? ' danger' : '');
     $('confirm').hidden = false;
     pushScreen('confirm', () => { $('confirm').hidden = true; $('cfYes').onclick = $('cfNo').onclick = null; res(answer); });

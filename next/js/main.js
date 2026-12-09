@@ -13,6 +13,7 @@ import { bindReview, renderBatch, refreshViewer } from './ui/review.js';
 import { bindDests, renderDests, onDestChange } from './ui/dests.js';
 import { bindSettings, openSettings, render as renderSettings, settingsOpen } from './ui/settings.js';
 import { openSetup } from './ui/setup.js';
+import { bindWaiting, renderWaiting } from './ui/waiting.js';
 
 function renderAll() {
   renderDests();
@@ -32,10 +33,11 @@ async function boot() {
   capture.bindCapture(openSettings);
   bindReview();
   bindDests();
+  bindWaiting();
   bindSettings(openSetup);
   $('gear').onclick = openSettings;
 
-  outbox.onChange(() => { capture.renderStrip(); capture.renderQueue(); renderBatch(); refreshViewer(); if (settingsOpen()) renderSettings(); });
+  outbox.onChange(() => { capture.renderStrip(); capture.renderQueue(); renderBatch(); refreshViewer(); renderWaiting(); if (settingsOpen()) renderSettings(); });
   outbox.setOnLogin((conn) => { capture.renderAccount(); refreshConn(conn); });
   onSettings(() => { renderDests(); capture.renderAccount(); });
   onSession(renderAll);

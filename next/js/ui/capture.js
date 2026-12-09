@@ -1,5 +1,5 @@
 // 撮る画面（1枚ずつ／連続）・送信の行・撮りためた列・ファイルから送る（パイロット版 v0.4.3 の操作をそのまま引き継ぐ）
-import { $, el, confirmBox } from './common.js';
+import { $, el } from './common.js';
 import { CONFIG } from '../config.js';
 import { settings, save, currentDest, connById } from '../settings.js';
 import { connectorOf } from '../connectors/index.js';
@@ -9,6 +9,7 @@ import { shrink, blurScore, thumbsOf, stampOf, fmtSize } from '../photo.js';
 import { openDestSheet } from './dests.js';
 import { openBatch } from './review.js';
 import { pushScreen, closeScreen } from './nav.js';
+import { askDiscard, openWaiting } from './waiting.js';
 
 let camera = null, login = () => {};
 export function setup(cam, loginFn) { camera = cam; login = loginFn; }
@@ -94,7 +95,11 @@ function shootSingle() {
       img.src = cur.url;
       camera.setEnabled(false);   // 確認画面のあいだは裏の映像を止める
     }
-    if (settings().blurWarn) shrink(blob).then((c) => { cur.blur = blurScore(c) < CONFIG.BLUR_LIMIT; if (current === cur) $('reviewBlur').hidden = !cur.blur; }).catch(() => {});
+    shrink(blob).then((c) => {
+      Object.assign(cur, thumbsOf(c, c.width, c.height));   // 送信を待っているものの一覧で見分ける用
+      if (settings().blurWarn) { cur.blur = blurScore(c) < CONFIG.BLUR_LIMIT; if (current === cur) $('reviewBlur').hidden = !cur.blur; }
+      outbox.touch(cur);
+    }).catch(() => {});
     return blob;
   });
   cur.blobP.catch((e) => { if (current === cur) closeReview(); outbox.note('撮影に失敗: ' + e.message); });
@@ -175,16 +180,12 @@ function row(cls, st, name, msg, buttons = []) {
   if (buttons.length) li.append(el('span', { class: 'btns' }, buttons.map(([label, fn, sub]) => el('button', { type: 'button', class: sub ? 'sub2' : null, text: label, onclick: fn }))));
   return li;
 }
-// 送れなかったものを、送らずに消す
-async function discardFailed(it) {
-  const rest = it.source === 'camera' ? '撮った写真は、ほかに残っていません。' : 'スマホにある元のファイルは消えません。';
-  if (await confirmBox(`「${it.destName} / ${it.name}」を、送らずに消しますか？${rest}`, '消す')) outbox.discard(it.id);
-}
+const stop = (filter) => ['やめる', () => openWaiting(filter), true];
 export function renderQueue() {
   const all = outbox.list();
   const rows = [];
   for (const it of all.filter((i) => i.state === 'failed')) {
-    const btns = [['再送', () => outbox.retry(it.id)], ['消す', () => discardFailed(it), true]];
+    const btns = [['再送', () => outbox.retry(it.id)], ['消す', () => askDiscard([it]), true]];
     if (it.errCode === 'nofolder') btns.unshift(['未整理へ', () => outbox.toInbox(it.id)]);
     rows.push(row('failed', '✕ 送れませんでした', `${it.destName} / ${it.name}`, it.lastError, btns));
   }
@@ -194,12 +195,12 @@ export function renderQueue() {
   for (const [cid, n] of byConn) {
     const conn = connById(cid);
     const who = settings().connections.length > 1 && conn ? `（${conn.name}）` : '';
-    rows.push(row('wait', '', `送っていないものが ${n} 件あります。ログインが切れています${who}`, null, [['ログインして送る', () => outbox.loginAndSend(cid)]]));
+    rows.push(row('wait', '', `送っていないものが ${n} 件あります。ログインが切れています${who}`, null, [['ログインして送る', () => outbox.loginAndSend(cid)], stop((i) => i.state === 'waitLogin' && i.destId.split(':')[0] === cid)]));
   }
   const ww = all.filter((i) => i.state === 'waitWifi');
-  if (ww.length) rows.push(row('wait', '', `Wi-Fi を待っています（${ww.length} 件・${fmtSize(ww.reduce((s, i) => s + (i.size || 0), 0))}）`, null, [['今すぐ送る', () => outbox.sendNowOnCellular()]]));
+  if (ww.length) rows.push(row('wait', '', `Wi-Fi を待っています（${ww.length} 件・${fmtSize(ww.reduce((s, i) => s + (i.size || 0), 0))}）`, null, [['今すぐ送る', () => outbox.sendNowOnCellular()], stop((i) => i.state === 'waitWifi')]));
   const wn = all.filter((i) => i.state === 'waitNet');
-  if (wn.length) rows.push(row('wait', '', `電波を待っています（${wn.length} 件）`, null, [['送る', () => outbox.sendWaitingNet()]]));
+  if (wn.length) rows.push(row('wait', '', `電波を待っています（${wn.length} 件）`, null, [['送る', () => outbox.sendWaitingNet()], stop((i) => i.state === 'waitNet')]));
   const sending = all.filter((i) => i.state === 'sending');
   const queued = all.filter((i) => i.state === 'queued');
   if (sending.length || queued.length) {
