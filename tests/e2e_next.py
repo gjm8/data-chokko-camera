@@ -336,6 +336,12 @@ def scenario_fresh(browser):
     page.set_input_files("#pickInput", [str(pick / "big.m4a")])
     page.wait_for_timeout(800)
     check("上限 10MB を超えるものは入らず知らせる", page.evaluate("window.__dcc.outbox.drafts().length") == 0 and "上限" in page.inner_text("#queue"))
+    page.click("#pickBtn")
+    check("「送るもの」の画面でも、上限の知らせが見える", toast_seen(page, "上限"))
+    page.screenshot(path=str(OUT / "03c_note_batch.png"))
+    page.click("#toast button")
+    check("知らせを押すと消える", page.query_selector("#toast button") is None)
+    page.click("#batchBack")
 
     # ---- Android の戻るキーで1つ前の画面へ（アプリから出ない） ----
     page.wait_for_function(READY, timeout=15000)
@@ -494,6 +500,13 @@ def quick_setup(page, name="自分で決める"):
 
 def states(page):
     return page.evaluate("window.__dcc.outbox.list().map(i => i.state + (i.lastError ? ':' + i.lastError : ''))")
+
+
+def toast_seen(page, word):
+    """知らせが、ほかの画面に隠れずに見えているか（その場所を押したら知らせに当たるか）"""
+    page.wait_for_timeout(200)
+    return page.evaluate("""(word) => { const b = [...document.querySelectorAll('#toast button')].find(x => x.textContent.includes(word)); if (!b) return false;
+        const r = b.getBoundingClientRect(); return r.height > 0 && r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight && document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === b; }""", word)
 
 
 def tidy(page):
@@ -686,6 +699,15 @@ def scenario_discard(browser):
         shoot_send(page)
         page.wait_for_selector("#queue li.failed", timeout=8000)
         page.screenshot(path=str(OUT / "06_failed.png"))
+        page.click("#gear")
+        page.click("#settings .item:has-text('Google ドライブ') button:has-text('外す')")
+        check("設定で［外す］が断られた理由が、設定の画面で見える", toast_seen(page, "外せません") and page.is_hidden("#confirm"))
+        page.screenshot(path=str(OUT / "09_note_settings.png"))
+        page.click("#settings button:has-text('このアプリの設定を全部消す')")
+        check("［全部消す］が断られた理由も、設定の画面で見える", toast_seen(page, "消せません") and page.is_hidden("#confirm"))
+        page.evaluate("document.getElementById('settings').scrollTop = 0")
+        page.click("#settings button:has-text('← 戻る')")
+        check("撮る画面に戻ると、手前の知らせは引っ込む（撮る画面の行に出る）", not page.is_visible("#toast") and "外せません" in page.inner_text("#queue"))
         page.click("#queue li.failed button:has-text('消す')", timeout=3000)
         page.wait_for_selector("#confirm:not([hidden])")
         page.screenshot(path=str(OUT / "07_discard.png"))

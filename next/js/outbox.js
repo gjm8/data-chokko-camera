@@ -244,5 +244,6 @@ export const notes = [];
 export function note(text) {
   const n = { text };
   notes.unshift(n); emit();
-  setTimeout(() => { const i = notes.indexOf(n); if (i >= 0) { notes.splice(i, 1); emit(); } }, 8000);
+  setTimeout(() => dropNote(n), 8000);
 }
+export function dropNote(n) { const i = notes.indexOf(n); if (i >= 0) { notes.splice(i, 1); emit(); } }

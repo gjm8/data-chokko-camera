@@ -178,6 +178,12 @@
   #viewDel { background: #3a1517; color: #fca5a5; }
   #viewClose { background: var(--panel); border: 1px solid var(--line); }
 
+  /* 知らせ（撮る画面が隠れているあいだだけ、手前に出す） */
+  #toast { display: none; position: fixed; left: 10px; right: 10px; top: calc(64px + env(safe-area-inset-top)); z-index: 50; flex-direction: column; gap: 6px; pointer-events: none; }
+  body:has(#review:not([hidden]), #batch:not([hidden]), #viewer:not([hidden]), #settings:not([hidden]), #setup:not([hidden])) #toast { display: flex; }
+  #toast button { pointer-events: auto; text-align: left; font-size: 14px; line-height: 1.6; background: #3a1517; color: #fecaca; border: 1px solid #7f4a4d;
+    border-radius: 10px; padding: 10px 14px; box-shadow: 0 4px 16px rgba(0,0,0,.5); }
+
   /* 設定の画面・はじめての設定 */
   .page { position: fixed; inset: 0; z-index: 30; background: var(--bg); overflow-y: auto; padding: calc(12px + env(safe-area-inset-top)) 14px calc(24px + env(safe-area-inset-bottom)); }
   .page h1 { font-size: 18px; margin: 4px 0 12px; display: flex; align-items: center; gap: 10px; }
@@ -310,6 +316,7 @@
   </div>
 </div>
 
+<div id="toast" aria-live="polite"></div>
 <div id="settings" class="page" hidden></div>
 <div id="setup" class="page" hidden></div>
 

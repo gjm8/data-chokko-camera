@@ -212,6 +212,8 @@ export function renderQueue() {
   const ul = $('queue');
   ul.innerHTML = '';
   for (const r of rows.slice(0, 5)) ul.append(r);
+  // 設定や「送るもの」の画面が撮る画面を隠しているあいだは、同じ知らせを手前に出す（出す・隠すの切り替えは index.html の #toast）。押すと消える
+  $('toast').replaceChildren(...outbox.notes.slice(0, 3).map((n) => el('button', { type: 'button', text: n.text, onclick: () => outbox.dropNote(n) })));
 }
 
 /* ---- ログインの表示 ---- */

@@ -291,7 +291,8 @@
 
 /* ============ 設定 ============ */
 const CONFIG = {
-  VERSION: '0.4.3',
+  VERSION: '0.4.4',
+  ALIVE_MS: 30000,   // 送る前に「フォルダがゴミ箱に入っていないか」を確かめたら、このあいだは聞き直さない
   // Google Cloud（プロジェクト data-chokko-camera）の OAuth クライアントID。秘密の値ではない
   CLIENT_ID: '73917303414-3d4rbe7ifl904r77kv79lq1csa7smura.apps.googleusercontent.com',
   SCOPE: 'https://www.googleapis.com/auth/drive.file',
@@ -569,6 +570,26 @@ async function addFolder(name) {
   if (!CONFIG.DESTS.includes(name) && !custom.includes(name)) { custom.push(name); store.set(KEY.custom, custom); }
   return f.sub[name];
 }
+// 送る直前に使う、生きているフォルダの ID。ゴミ箱に入れたフォルダへ送っても Google は「届いた」と答え、写真がゴミ箱の中に入ってしまうため、
+// 先に確かめて、入っていたら作り直す。まとめて送るときに同じフォルダをいくつも作らないよう、同じ送り先の確かめは1つにまとめる
+const aliveAt = new Map(), checking = new Map();
+function liveFolder(name) {
+  if (!checking.has(name)) checking.set(name, findLive(name).finally(() => checking.delete(name)));
+  return checking.get(name);
+}
+async function findLive(name) {
+  let id = await addFolder(name);
+  if (Date.now() - (aliveAt.get(id) || 0) < CONFIG.ALIVE_MS) return id;
+  if (!(await folderAlive(id))) {
+    const was = dest;
+    const f = await ensureFolders(true);
+    id = await addFolder(name);
+    if (!(await folderAlive(id))) { id = f.sub[name] = await createFolder(name, f.root); store.set(KEY.folders, f); }   // 消した直後は、一覧にまだ出てくることがある
+    if (was === name) selectDest(name); else renderDests();
+  }
+  aliveAt.set(id, Date.now());
+  return id;
+}
 // 画像を送る（種類は画像のとおり。撮った写真は JPEG）
 async function uploadImage(blob, name, folderId) {
   const boundary = 'dcc' + Math.random().toString(36).slice(2);
@@ -633,11 +654,12 @@ async function sendItem(it) {
   try {
     if (!it.blob) it.blob = await it.blobP;   // 撮影がまだなら、できあがるのを待つ
     try {
-      await uploadImage(it.blob, it.name, await addFolder(it.dest));
+      await uploadImage(it.blob, it.name, await liveFolder(it.dest));
     } catch (e) {
       if (!(e instanceof ApiError && e.status === 404)) throw e;
-      await ensureFolders(true);   // フォルダが消されていたら作り直して1回だけやり直す
-      await uploadImage(it.blob, it.name, await addFolder(it.dest));
+      aliveAt.clear();
+      await ensureFolders(true);   // フォルダが完全に消されていたら作り直して1回だけやり直す
+      await uploadImage(it.blob, it.name, await liveFolder(it.dest));
     }
     it.state = 'done'; it.blob = null; it.blobP = null;
     renderQueue();

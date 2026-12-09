@@ -46,7 +46,7 @@ class FakeDrive:
             body = request.post_data_buffer
             meta = json.loads(re.search(rb"\r\n\r\n(\{.*?\})\r\n", body).group(1))
             parent = meta["parents"][0]
-            if parent not in self.files or self.files[parent]["trashed"]:
+            if parent not in self.files:   # ゴミ箱に入れたフォルダへは、本物も受け取ってしまう（2026-12-09 に確かめた）
                 return route.fulfill(status=404, json={"error": {"message": "File not found: " + parent}})
             fid = uuid.uuid4().hex[:10]
             # 画像の中身は「Content-Type: image/…」の見出しのあと（JPEG 以外の画像も受け取る・v0.4.2）
@@ -67,7 +67,7 @@ class FakeDrive:
             f = self.files.get(mm.group(1))
             if not f:
                 return route.fulfill(status=404, json={"error": {"message": "not found"}})
-            return route.fulfill(json={"id": mm.group(1), "trashed": f["trashed"]})
+            return route.fulfill(json={"id": mm.group(1), "trashed": self.in_trash(mm.group(1))})
         if "/drive/v3/files?" in url and m == "GET":
             from urllib.parse import urlparse, parse_qs
             q = parse_qs(urlparse(url).query)["q"][0]
@@ -75,10 +75,14 @@ class FakeDrive:
             name = mname.group(1) if mname else None
             parent = re.search(r"'([^']+)' in parents", q).group(1)
             hits = [{"id": k, "name": v["name"]} for k, v in self.files.items()
-                    if (name is None or v["name"] == name) and parent in v.get("parents", []) and not v["trashed"]
+                    if (name is None or v["name"] == name) and parent in v.get("parents", []) and not self.in_trash(k)
                     and v.get("mimeType") == "application/vnd.google-apps.folder"]
             return route.fulfill(json={"files": hits})
         return route.fulfill(status=400, json={"error": {"message": "unhandled " + url}})
+
+    def in_trash(self, fid):
+        f = self.files.get(fid)
+        return bool(f) and (f["trashed"] or any(self.in_trash(p) for p in f.get("parents", [])))
 
     def folder(self, name, parent):
         for k, v in self.files.items():
@@ -117,6 +121,7 @@ def shoot_and_send(page):
 
 def main():
     html = INDEX.read_text(encoding="utf-8").replace("__CLIENT_ID__", "test-client.apps.googleusercontent.com")
+    html = re.sub(r"ALIVE_MS: \d+", "ALIVE_MS: 0", html)   # 試験のあいだは、フォルダを毎回確かめる
     drive = FakeDrive()
     with sync_playwright() as p:
         browser = p.chromium.launch(channel="chrome", headless=False, args=[
@@ -200,7 +205,7 @@ def main():
         page.screenshot(path=str(OUT / "04_failed.png"))
         check("失敗が画面でわかる", "送れませんでした" in page.inner_text("#queue li.failed"))
         page.click("#queue li.failed .retry")
-        page.wait_for_function("!document.querySelector('#queue li.failed')", timeout=10000)
+        page.wait_for_function("!document.querySelector('#queue li.failed') && !document.querySelector('#queue li.sending')", timeout=10000)
         check("再送で送れる", len(drive.uploads()) == n + 2)
 
         # 8. ドライブで送り先フォルダを消された → 作り直して送る
@@ -208,7 +213,13 @@ def main():
         shoot_and_send(page)
         page.wait_for_function("!document.querySelector('#queue li.sending')", timeout=10000)
         new_sub = drive.folder("自治会", root)
-        check("消えたフォルダを作り直して送る", new_sub and new_sub != subs["自治会"] and drive.uploads()[-1]["parents"] == [new_sub])
+        check("ゴミ箱に入れられたフォルダを作り直して送る", new_sub and new_sub != subs["自治会"] and drive.uploads()[-1]["parents"] == [new_sub])
+        del drive.files[new_sub]
+        n8 = len(drive.uploads())
+        shoot_and_send(page)
+        page.wait_for_function("!document.querySelector('#queue li.sending')", timeout=10000)
+        new2 = drive.folder("自治会", root)
+        check("完全に消されたフォルダも作り直して送る", new2 and new2 != new_sub and len(drive.uploads()) == n8 + 1 and drive.uploads()[-1]["parents"] == [new2])
 
         # 9. ブラウザの保存が消えた → 名前で探し直す（作り直さない）
         creates = drive.creates
@@ -241,6 +252,24 @@ def main():
         creates = drive.creates
         page.click(".dest.add"); page.fill("#nfName", "町内会"); page.click("#nfOk")
         check("同じ名前は作らずに選ぶ", drive.creates == creates and page.inner_text(".dest[aria-pressed=true]") == "町内会")
+
+        # 11b. 自分で作った送り先がゴミ箱に入れられたあと、3枚まとめて送る → 1つだけ作り直して、3枚ともそこへ
+        drive.files[cho]["trashed"] = True
+        creates, n = drive.creates, len(drive.uploads())
+        page.click("#modeBtn")
+        for _ in range(3):
+            page.wait_for_function(ready, timeout=15000)
+            page.click("#shutter")
+        page.wait_for_function("batch.length === 3 && batch.every((b) => b.blob)", timeout=15000)
+        page.click("#batchBtn")
+        page.click("#batchSend")
+        page.wait_for_function("!document.querySelector('#queue li.sending')", timeout=15000)
+        old, cho = cho, drive.folder("町内会", root)
+        ups = drive.uploads()[n:]
+        check("ゴミ箱に入れられた送り先へ3枚まとめて送ると、フォルダを1つだけ作り直して3枚とも入る",
+              cho and cho != old and drive.creates == creates + 1 and len(ups) == 3 and all(u["parents"] == [cho] for u in ups), f"creates +{drive.creates - creates} {len(ups)}枚")
+        check("選んでいた送り先はそのまま", page.inner_text(".dest[aria-pressed=true]") == "町内会", page.inner_text(".dest[aria-pressed=true]"))
+        page.click("#modeBtn")
 
         # 12. 別の端末（ブラウザの保存なし）でもログインすると町内会が並ぶ
         page.evaluate("() => { const t = localStorage.getItem('dcc.token'); localStorage.clear(); localStorage.setItem('dcc.token', t); }")
