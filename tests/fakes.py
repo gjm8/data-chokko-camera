@@ -26,7 +26,7 @@ window.google = { accounts: { oauth2: {
 
 def serve_repo(ctx, repo_root: Path, patch=None):
     """公開の住所（gjm8.github.io/data-chokko-camera/…）で、手元のリポジトリのファイルを出す。
-    patch = {'next/js/config.js': [(正規表現, 置き換え), …]}: 待ち時間を短くするなど、試験のときだけ中身を替える"""
+    patch = {'js/config.js': [(正規表現, 置き換え), …]}: 待ち時間を短くするなど、試験のときだけ中身を替える"""
     def handler(route, request):
         path = urlparse(request.url).path[len("/data-chokko-camera/"):]
         if path == "" or path.endswith("/"):

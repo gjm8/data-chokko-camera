@@ -2,6 +2,7 @@
 import { CONFIG, defaults } from './config.js';
 
 const KEY = 'dcc2.settings';
+const NO_PILOT = 'dcc2.noPilot';   // 「全部消す」をした印。前のバージョンの設定（dcc.*）は残っているので、印が無いと開き直したときに戻ってしまう
 let S = null;
 const listeners = new Set();
 
@@ -12,7 +13,7 @@ export function load() {
   const saved = read(KEY);
   S = Object.assign(defaults(), saved || {});
   S.files = Object.assign(defaults().files, (saved && saved.files) || {});
-  if (!saved && migrateFromPilot()) return S;
+  if (!saved && !read(NO_PILOT) && migrateFromPilot()) return S;
   return S;
 }
 export const settings = () => S;
@@ -105,6 +106,7 @@ export function nextConnId() {
 export function resetAll() {
   for (const c of S.connections) { try { localStorage.removeItem('dcc2.gdrive.' + c.id); } catch {} }
   try { localStorage.removeItem(KEY); } catch {}
+  write(NO_PILOT, 1);
   S = defaults();
   for (const f of listeners) f(S);
 }

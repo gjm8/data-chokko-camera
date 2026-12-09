@@ -1,6 +1,6 @@
-"""①土台の作り替え（next/）の PC の通し試験。偽のカメラ＋偽の Google（tests/fakes.py）で、本物にはつながない。
+"""データ直行カメラ（新しいバージョン）の PC の通し試験。偽のカメラ＋偽の Google（tests/fakes.py）で、本物にはつながない。
 仕様書_製品.md 11 節「①で足す試験」と 12 節「①の完成の条件」を、PC で確かめられる範囲で通す。
-使い方:  py -3 -X utf8 e2e_next.py <リポジトリのフォルダ> <出力フォルダ>
+使い方:  py -3 -X utf8 e2e_app.py <リポジトリのフォルダ> <出力フォルダ>
 """
 import datetime
 import json
@@ -21,7 +21,7 @@ from fakes import serve_repo, FakeDrive, BASE, FOLDER  # noqa: E402
 REPO = Path(sys.argv[1])
 OUT = Path(sys.argv[2])
 OUT.mkdir(parents=True, exist_ok=True)
-URL = BASE + "next/"
+URL = BASE
 MB = 1024 * 1024
 JST = datetime.timezone(datetime.timedelta(hours=9))
 results = []
@@ -437,6 +437,14 @@ def scenario_pilot(browser):
     shoot_send(page)
     wait_idle(page)
     check("ログインの窓なしで自治会に送れる", drive.uploads() and drive.uploads()[-1]["parents"] == [sub["自治会"]] and page.evaluate("window.__tokenRequests") == 0)
+    page.click("#gear")
+    page.click("#settings button:has-text('このアプリの設定を全部消す')")
+    page.click("#cfYes")
+    page.wait_for_selector("#setup:not([hidden])")
+    page.reload()
+    page.wait_for_function("window.__dcc", timeout=15000)
+    check("全部消して開き直しても、前のバージョンの設定は戻らない（はじめての設定が出る・前のバージョンの設定は残る）",
+          page.is_visible("#setup") and page.evaluate("localStorage.getItem('dcc.folders')") is not None)
     check("ページのエラーなし（引き継ぎ）", not errors, "; ".join(errors))
     ctx.close()
 
@@ -480,7 +488,7 @@ def scenario_cellular(browser):
     ctx.close()
 
 
-FAST = {"next/js/config.js": [(r"API_MS: \d+", "API_MS: 1500"), (r"STALL_MS: \d+", "STALL_MS: 1500"), (r"REPLY_MS: \d+", "REPLY_MS: 1500"),
+FAST = {"js/config.js": [(r"API_MS: \d+", "API_MS: 1500"), (r"STALL_MS: \d+", "STALL_MS: 1500"), (r"REPLY_MS: \d+", "REPLY_MS: 1500"),
                              (r"ALIVE_MS: \d+", "ALIVE_MS: 0"), (r"RETRY_MS: \[[^\]]*\]", "RETRY_MS: [300, 300, 300]")]}
 PUT_FAIL = """
   (() => { const orig = IDBObjectStore.prototype.put;
@@ -1003,13 +1011,13 @@ def scenario_sw(p):
             pass
 
     def urlpath(u):
-        u = u.split("?")[0].lstrip("/")
+        u = u.split("?")[0][len("/data-chokko-camera/"):]
         return u + "index.html" if u == "" or u.endswith("/") else u
 
     srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
     srv.daemon_threads = True
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    url = f"http://localhost:{srv.server_address[1]}/next/"
+    url = f"http://localhost:{srv.server_address[1]}/data-chokko-camera/"
     browser = p.chromium.launch(channel="chrome", headless=False, args=[
         "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE localhost"])
     ctx = browser.new_context(viewport={"width": 380, "height": 800}, permissions=["camera"])
@@ -1050,6 +1058,16 @@ def scenario_sw(p):
             ctx.set_offline(False)
             return ver() == "v9.0.3", ver()
         step("電波なしでも開く（sw.js）", down)
+
+        def entrances():
+            page.goto(url + "next/", timeout=15000)
+            page.wait_for_url(url, timeout=8000)
+            page.wait_for_function("window.__dcc", timeout=15000)
+            v = ver()
+            page.goto(url + "pilot/", timeout=15000)
+            page.wait_for_function("document.getElementById('ver').textContent", timeout=15000)
+            return v == "v9.0.3" and ver().startswith("v0.4."), (v, ver())
+        step("古い入口（next/）は今の場所へ移り、前のバージョン（pilot/）はそのまま開く", entrances)
     finally:
         release.set()
         browser.close()
