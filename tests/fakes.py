@@ -24,8 +24,9 @@ window.google = { accounts: { oauth2: {
 """
 
 
-def serve_repo(ctx, repo_root: Path):
-    """公開の住所（gjm8.github.io/data-chokko-camera/…）で、手元のリポジトリのファイルを出す"""
+def serve_repo(ctx, repo_root: Path, patch=None):
+    """公開の住所（gjm8.github.io/data-chokko-camera/…）で、手元のリポジトリのファイルを出す。
+    patch = {'next/js/config.js': [(正規表現, 置き換え), …]}: 待ち時間を短くするなど、試験のときだけ中身を替える"""
     def handler(route, request):
         path = urlparse(request.url).path[len("/data-chokko-camera/"):]
         if path == "" or path.endswith("/"):
@@ -38,7 +39,10 @@ def serve_repo(ctx, repo_root: Path):
             (mimetypes.guess_type(f.name)[0] or "application/octet-stream")
         if ctype.startswith("text/html"):
             ctype = "text/html; charset=utf-8"
-        return route.fulfill(body=f.read_bytes(), content_type=ctype)
+        body = f.read_bytes()
+        for pat, rep in (patch or {}).get(path, []):
+            body = re.sub(pat, rep, body.decode("utf-8")).encode("utf-8")
+        return route.fulfill(body=body, content_type=ctype)
     ctx.route(re.compile(r"^https://gjm8\.github\.io/data-chokko-camera/.*"), handler)
     ctx.route(re.compile(r"^https://accounts\.google\.com/gsi/client.*"),
               lambda r: r.fulfill(body=FAKE_GIS, content_type="text/javascript"))
@@ -56,6 +60,11 @@ class FakeDrive:
         self.abort_chunk_at = None      # 分けて送るとき、この位置からの1回分を途中で切る
         self.unauth_next = 0            # 次の送信を「ログインが切れた（401）」にする回数
         self.offline = False            # 電波が無いつもり（全部つながらない）
+        self.fail_reason = None         # 失敗の答えに付ける理由（userRateLimitExceeded など）
+        self.hang_next_upload = 0       # 次の送信を受け取らず、答えもしない（つながっているふり）回数
+        self.hang_lists = False         # フォルダを探す・読むに答えない
+        self.cut_next_reply = 0         # 次の送信を受け取ったうえで、答えを途中で切る回数
+        self.fail_folder_creates = 0    # 次のフォルダ作りを失敗させる回数
         self.creates = 0
         self.uploads_seen = 0
         self.chunks = []
@@ -95,6 +104,8 @@ class FakeDrive:
             return route.abort("internetdisconnected")
         if m == "OPTIONS":
             return route.fulfill(status=200, headers=CORS, body="")
+        if self.hang_lists and m == "GET" and "/drive/v3/files?" in url:
+            return None   # 答えない
         if "/about" in url:
             return self._ok(route, {"user": {"emailAddress": "tester@example.com"}})
         # 分けて送る: 受付
@@ -136,7 +147,11 @@ class FakeDrive:
                 return self._ok(route, {"error": {"message": "Invalid Credentials"}}, 401)
             if self.fail_next_upload:
                 self.fail_next_upload -= 1
-                return self._ok(route, {"error": {"message": "boom"}}, self.fail_status)
+                err = {"message": "boom", **({"errors": [{"reason": self.fail_reason}]} if self.fail_reason else {})}
+                return self._ok(route, {"error": err}, self.fail_status)
+            if self.hang_next_upload:
+                self.hang_next_upload -= 1
+                return None   # 答えない（page 側が時間切れにするまで、そのまま）
             body = request.post_data_buffer
             meta = json.loads(re.search(rb"\r\n\r\n(\{.*?\})\r\n", body).group(1))
             if not self._parent_ok(meta):
@@ -147,9 +162,15 @@ class FakeDrive:
             if self.drop_next_reply:
                 self.drop_next_reply -= 1
                 return route.abort()
+            if self.cut_next_reply:
+                self.cut_next_reply -= 1
+                return route.fulfill(status=200, headers=CORS, content_type="application/json", body='{"id": "' + fid[:3])
             return self._ok(route, {"id": fid, "name": meta["name"]})
         # フォルダを作る
         if re.search(r"/drive/v3/files\?", url) and m == "POST":
+            if self.fail_folder_creates:
+                self.fail_folder_creates -= 1
+                return self._ok(route, {"error": {"message": "boom"}}, 400)
             meta = json.loads(request.post_data)
             fid = "fld" + uuid.uuid4().hex[:8]
             self.files[fid] = {**meta, "id": fid, "trashed": False}

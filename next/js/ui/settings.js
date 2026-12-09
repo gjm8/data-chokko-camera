@@ -132,7 +132,7 @@ async function reloadFolders() {
 }
 async function disconnect(conn) {
   const n = unsentOf(conn.id).length;
-  if (n) { outbox.note(`送っていないものが ${n} 件あるので外せません。送ってからにしてください`); return; }
+  if (n) { outbox.note(`送っていないものが ${n} 件あるので外せません。撮る画面で、送るか［消す］で消してからにしてください`); return; }
   if (!await confirmBox(`${conn.name}（${conn.account || ''}）を外しますか？ドライブのフォルダと写真は消えません。`, '外す')) return;
   connectorOf(conn).disconnect(conn);
   removeConnection(conn.id);
@@ -160,7 +160,7 @@ function addConnection() {
 }
 async function wipe() {
   const n = outbox.unsent().length;
-  if (n) { outbox.note(`送っていないものが ${n} 件あるので消せません。送ってからにしてください`); return; }
+  if (n) { outbox.note(`送っていないものが ${n} 件あるので消せません。撮る画面で、送るか［消す］で消してからにしてください`); return; }
   const d = outbox.drafts().length;
   const msg = 'このアプリの設定（つなぎ先・送り先・ログイン）を全部消しますか？ドライブのフォルダと写真は消えません。' + (d ? `撮りためた ${d} 件も消えます。` : '');
   if (!await confirmBox(msg, '全部消す')) return;

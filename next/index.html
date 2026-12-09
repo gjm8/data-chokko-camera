@@ -11,7 +11,6 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;700&display=swap" rel="stylesheet">
-<script src="https://accounts.google.com/gsi/client" async defer></script>
 <style>
   :root { --bg: #0f1113; --panel: #1a1d21; --line: #2c3036; --text: #f3f4f6; --muted: #9aa1ab;
     --accent: #3b82f6; --ok: #22c55e; --ng: #ef4444; --warn: #f59e0b; }
@@ -86,6 +85,10 @@
   #queue .note .nm, #queue .wait .nm { color: var(--text); white-space: normal; }
   #queue li button { border: 0; background: var(--ng); border-radius: 6px; padding: 6px 12px; font-weight: 700; font-size: 13px; white-space: nowrap; }
   #queue .wait button { background: var(--accent); }
+  #queue .btns { display: flex; gap: 8px; margin-left: auto; }
+  #queue .failed { flex-wrap: wrap; }   /* ボタンが2つか3つ付くので、幅が足りなければ次の段へ */
+  #queue .failed .nm { flex: 1 1 150px; }
+  #queue li button.sub2 { background: none; border: 1px solid #7f4a4d; color: #fca5a5; }
   #queue .msg { display: block; font-size: 12px; color: #fca5a5; white-space: normal; }
   #strip { position: absolute; left: 8px; right: 8px; bottom: 8px; z-index: 2; display: flex; gap: 6px; overflow-x: auto; }
   #strip:not([hidden]) ~ #hint { display: none; }
@@ -257,7 +260,7 @@
   <div id="grid"></div>
   <div class="bar one">
     <div class="to"><button class="toBtn" id="batchTo" type="button">送り先: <b id="batchDest"></b></button></div>
-    <button id="batchSend" type="button">まとめて送る</button>
+    <button id="batchSend" type="button">送る</button>
   </div>
 </div>
 

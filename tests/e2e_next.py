@@ -8,7 +8,9 @@ import os
 import re
 import struct
 import sys
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
@@ -43,10 +45,10 @@ READY = "!document.getElementById('shutter').disabled"
 IDLE = "!document.querySelector('#queue li.sending') && window.__dcc && window.__dcc.outbox.list().filter(i => i.state !== 'draft').length === 0"
 
 
-def new_page(browser, drive, init=None, width=380):
+def new_page(browser, drive, init=None, width=380, patch=None):
     ctx = browser.new_context(viewport={"width": width, "height": 800}, device_scale_factor=2, permissions=["camera"],
                               is_mobile=True, has_touch=True, service_workers="block")
-    serve_repo(ctx, REPO)
+    serve_repo(ctx, REPO, patch)
     ctx.route(re.compile(r"^https://www\.googleapis\.com/.*"), drive.handle)
     if init:
         ctx.add_init_script(init)
@@ -133,6 +135,9 @@ def scenario_fresh(browser):
     check("連続モードのまま開く", "連続" in page.inner_text("#modeBtn b"))
     page.click("#batchBtn")
     check("確認で3枚が並ぶ", len(page.query_selector_all("#grid .cell")) == 3)
+    check("2件以上は［3件を送る］", page.inner_text("#batchSend") == "3件を送る", page.inner_text("#batchSend"))
+    srcs = page.eval_on_selector_all("#grid .cell img", "els => els.map(e => [e.src.slice(0, 5), e.naturalWidth])")
+    check("一覧は縮めた絵を使う（原寸の写真を並べない）", len(srcs) == 3 and all(s == "data:" and 0 < w <= 480 for s, w in srcs), srcs)
     page.click("#grid .cell >> nth=0")
     check("大きく見る画面に 1 / 3", page.inner_text("#viewCount") == "1 / 3")
     page.click("#viewNext")
@@ -353,6 +358,7 @@ def scenario_fresh(browser):
     page.wait_for_selector("#batch", state="hidden")
     check("送るものの画面で戻るキー → 撮る画面（撮ったものは残る）", page.url.startswith(URL) and page.inner_text("#batchCount") == "1枚")
     page.click("#batchBtn")
+    check("1件のときは［送る］", page.inner_text("#batchSend") == "送る", page.inner_text("#batchSend"))
     page.click("#grid .cell >> nth=0")
     page.click("#viewBack")
     check("大きく見る画面の［← 戻る］→ 送るものの画面", page.is_hidden("#viewer") and page.is_visible("#batch"))
@@ -377,6 +383,15 @@ def scenario_fresh(browser):
 
     # ---- 全部消す → はじめての設定 ----
     page.click("#gear")
+    page.click("#settings button:has-text('このアプリの設定を全部消す')")
+    page.go_back()
+    page.wait_for_timeout(300)
+    check("確かめの窓で戻るキー → 窓だけ閉じる（設定の画面のまま・何も消えない）", page.is_hidden("#confirm") and page.is_visible("#settings")
+          and page.evaluate("localStorage.getItem('dcc2.settings')") is not None)
+    if page.is_visible("#confirm"):
+        page.click("#cfNo")
+    if page.is_hidden("#settings"):
+        page.click("#gear")
     page.click("#settings button:has-text('このアプリの設定を全部消す')")
     page.click("#cfYes")
     page.wait_for_selector("#setup:not([hidden])")
@@ -458,16 +473,437 @@ def scenario_cellular(browser):
     ctx.close()
 
 
+FAST = {"next/js/config.js": [(r"API_MS: \d+", "API_MS: 1500"), (r"STALL_MS: \d+", "STALL_MS: 1500"), (r"REPLY_MS: \d+", "REPLY_MS: 1500"),
+                             (r"RETRY_MS: \[[^\]]*\]", "RETRY_MS: [300, 300, 300]")]}
+PUT_FAIL = """
+  (() => { const orig = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (v) {
+      if (window.__putFail && window.__putFail(v)) throw new DOMException('full', 'QuotaExceededError');
+      return orig.apply(this, arguments); }; })();
+"""
+
+
+def quick_setup(page, name="自分で決める"):
+    page.goto(URL)
+    page.click(f".tpl:has-text('{name}')")
+    page.click("#setup button:has-text('次へ')")
+    page.click("#setup button:has-text('Google ドライブとつなぐ')")
+    page.click("#setup button:has-text('撮りはじめる')")
+
+
+def states(page):
+    return page.evaluate("window.__dcc.outbox.list().map(i => i.state + (i.lastError ? ':' + i.lastError : ''))")
+
+
+def tidy(page):
+    """前の確かめで残ったものを片づける（次の確かめに響かないように）"""
+    page.evaluate("window.__dcc.outbox.list().forEach(i => window.__dcc.outbox.removeDraft(i.id))")
+    page.reload()
+    page.wait_for_function("window.__dcc", timeout=15000)
+
+
+def step(label, fn):
+    """1つが失敗しても、次の確かめに進む"""
+    try:
+        r = fn()
+        ok, detail = r if isinstance(r, tuple) else (r, "")
+    except Exception as e:
+        ok, detail = False, repr(e)[:200]
+    check(label, ok, detail)
+
+
+def scenario_reopen(browser):
+    """待っているあいだに閉じて開き直すと、自動で送り始める（レビュー #1）"""
+    drive = FakeDrive(OUT)
+    ctx, page, errors = new_page(browser, drive, patch=FAST)
+    quick_setup(page)
+
+    def net():
+        ctx.set_offline(True); drive.offline = True
+        shoot_send(page)
+        page.wait_for_function("window.__dcc.outbox.list().some(i => i.state === 'waitNet')", timeout=15000)
+        page.wait_for_timeout(500)
+        page.goto("about:blank")                      # 閉じる
+        drive.offline = False; ctx.set_offline(False)  # 閉じているあいだに電波が戻る
+        n = len(drive.uploads())
+        page.goto(URL)
+        page.wait_for_function("window.__dcc", timeout=15000)
+        page.wait_for_timeout(4000)
+        return len(drive.uploads()) == n + 1, states(page)
+    step("「電波を待っています」のまま閉じても、開き直すと自動で送る（#1）", net)
+    check("ページのエラーなし（開き直し）", not errors, "; ".join(errors))
+    ctx.close()
+
+    drive = FakeDrive(OUT)
+    init = """Object.defineProperty(navigator, 'connection', { get: () => ({ type: localStorage.getItem('__net') || 'cellular', addEventListener() {} }) });"""
+    ctx, page, errors = new_page(browser, drive, init=init, patch=FAST)
+    quick_setup(page)
+
+    def wifi():
+        big = OUT / "pick" / "wifi2.mp4"
+        big.parent.mkdir(exist_ok=True)
+        big.write_bytes(os.urandom(21 * MB))
+        page.click("#pickBtn")
+        page.set_input_files("#pickInput", [str(big)])
+        page.wait_for_function("window.__dcc.outbox.drafts().length === 1 && window.__dcc.outbox.drafts().every(i => !i.saving)", timeout=30000)
+        page.click("#batchSend")
+        page.wait_for_function("window.__dcc.outbox.list().some(i => i.state === 'waitWifi')", timeout=15000)
+        page.wait_for_timeout(800)
+        page.reload()
+        page.wait_for_function("window.__dcc", timeout=15000)
+        page.wait_for_timeout(2000)
+        still = len(drive.uploads()) == 0 and "Wi-Fi を待っています" in page.inner_text("#queue")
+        page.evaluate("localStorage.setItem('__net', 'wifi')")   # 閉じているあいだに Wi-Fi になる
+        page.reload()
+        page.wait_for_function("window.__dcc", timeout=15000)
+        page.wait_for_timeout(6000)
+        return still and len(drive.uploads()) == 1, (still, states(page))
+    step("「Wi-Fi を待っています」のまま閉じたら、モバイル回線では待ち続け、Wi-Fi で開き直すと自動で送る（#1）", wifi)
+    ctx.close()
+
+
+def scenario_net(browser):
+    """つながっているふり・答えの途中切れ・混雑・受付切れ・月のフォルダ（レビュー #3 #4 #7 #10 #13）"""
+    drive = FakeDrive(OUT)
+    ctx, page, errors = new_page(browser, drive, patch=FAST)
+    quick_setup(page, "レシート・経費")
+    root = drive.folder("データ直行カメラ", "root")
+    subs = {n: drive.folder(n, root) for n in ["未整理", "レシート"]}
+
+    def hang():
+        n = len(drive.uploads())
+        drive.hang_next_upload = 1
+        shoot_send(page)
+        page.wait_for_timeout(300)
+        shoot_send(page)
+        wait_idle(page, 12000)
+        return len(drive.uploads()) == n + 2, states(page)
+    step("送信に答えが来なければ時間切れにしてやり直し、後ろの1枚も止まらない（#3）", hang)
+    tidy(page)
+
+    def cut():
+        seen = drive.uploads_seen
+        drive.cut_next_reply = 1
+        shoot_send(page)
+        wait_idle(page, 8000)
+        return drive.uploads_seen == seen + 1, f"seen +{drive.uploads_seen - seen}"
+    step("答えが途中で切れても「送れませんでした」にせず、届いていれば送り直さない（#13）", cut)
+    tidy(page)
+
+    def rate():
+        n = len(drive.uploads())
+        drive.fail_next_upload, drive.fail_status, drive.fail_reason = 1, 403, "userRateLimitExceeded"
+        shoot_send(page)
+        wait_idle(page, 8000)
+        return len(drive.uploads()) == n + 1, states(page)
+    step("Google の「使いすぎ」（userRateLimitExceeded）は、自動でやり直す（#4）", rate)
+    drive.fail_reason = None
+    tidy(page)
+
+    def month():
+        page.click(".dest:has-text('レシート')")
+        shoot_send(page); wait_idle(page)
+        old = drive.folder(month_now(), subs["レシート"])
+        drive.files[old]["trashed"] = True            # 月のフォルダだけがドライブで消された
+        n = len(drive.uploads())
+        shoot_send(page)
+        wait_idle(page, 8000)
+        new = drive.folder(month_now(), subs["レシート"])
+        return new and new != old and len(drive.uploads()) == n + 1 and drive.uploads()[-1]["parents"] == [new], states(page)
+    step("月のフォルダが消されていたら、作り直して送る（#10）", month)
+    tidy(page)
+    page.click(".dest:has-text('未整理')")
+
+    def session():
+        # 全部届いたあと、答えが返る前に切れて、受付も切れた
+        mv = OUT / "pick" / "sess.mp4"
+        mv.parent.mkdir(exist_ok=True)
+        mv.write_bytes(os.urandom(9 * MB))
+        seen = drive.uploads_seen
+        orig = drive.handle
+        st = {"dropped": False}
+
+        def handle(route, request):
+            if not st["dropped"] and request.method == "PUT" and request.headers.get("content-range", "").startswith(f"bytes {8 * MB}-"):
+                st["dropped"] = True
+                sid = re.search(r"upload_id=(\w+)", request.url).group(1)
+                s = drive.sessions.pop(sid)           # 受付は切れた
+                drive._store(s["meta"], s["data"] + (request.post_data_buffer or b""))   # でもファイルは届いている
+                return route.abort()
+            return orig(route, request)
+        ctx.route(re.compile(r"^https://www\.googleapis\.com/.*"), handle)
+        page.click("#pickBtn")
+        page.set_input_files("#pickInput", [str(mv)])
+        page.wait_for_function("window.__dcc.outbox.drafts().length === 1 && window.__dcc.outbox.drafts().every(i => !i.saving)", timeout=30000)
+        page.click("#batchSend")
+        wait_idle(page, 20000)
+        return st["dropped"] and drive.uploads_seen == seen + 1, f"dropped={st['dropped']} seen +{drive.uploads_seen - seen}"
+    step("分けて送る受付が切れていても、届いていれば二重に上げない（#7）", session)
+    check("ページのエラーなし（つながらない）", not errors, "; ".join(errors))
+    ctx.close()
+
+
+def scenario_discard(browser):
+    """「送れませんでした」を消す（レビュー #11）"""
+    drive = FakeDrive(OUT)
+    ctx, page, errors = new_page(browser, drive, patch=FAST)
+    quick_setup(page)
+
+    def discard():
+        drive.fail_next_upload, drive.fail_status = 1, 400
+        n = len(drive.uploads())
+        shoot_send(page)
+        page.wait_for_selector("#queue li.failed", timeout=8000)
+        page.screenshot(path=str(OUT / "06_failed.png"))
+        page.click("#queue li.failed button:has-text('消す')", timeout=3000)
+        page.wait_for_selector("#confirm:not([hidden])")
+        page.screenshot(path=str(OUT / "07_discard.png"))
+        page.click("#cfNo")
+        kept = page.evaluate("window.__dcc.outbox.list().length") == 1
+        page.click("#queue li.failed button:has-text('消す')")
+        page.click("#cfYes")
+        page.wait_for_function("window.__dcc.outbox.list().length === 0", timeout=5000)
+        page.reload()
+        page.wait_for_function("window.__dcc", timeout=15000)
+        page.wait_for_timeout(800)
+        gone = page.evaluate("window.__dcc.outbox.list().length") == 0
+        page.click("#gear")
+        page.click("#settings .item:has-text('Google ドライブ') button:has-text('外す')")
+        page.wait_for_selector("#confirm:not([hidden])", timeout=3000)   # 外す確かめの窓まで進める
+        page.click("#cfNo")
+        page.click("#settings button:has-text('← 戻る')")
+        return kept and gone and len(drive.uploads()) == n, (kept, gone)
+    step("「送れませんでした」を［消す］で消せて、つなぎ先を外せるようになる（#11）", discard)
+
+    def narrow():
+        drive.files[drive.folder("未整理", drive.folder("データ直行カメラ", "root"))]["trashed"] = True
+        shoot_send(page)
+        page.wait_for_selector("#queue li.failed button:has-text('未整理へ')", timeout=8000)
+        page.screenshot(path=str(OUT / "08_failed3.png"))
+        out = page.evaluate("""() => { const li = document.querySelector('#queue li.failed'), r = li.getBoundingClientRect();
+            const bs = [...li.querySelectorAll('button')].map(b => b.getBoundingClientRect());
+            return { n: bs.length, inside: bs.every(b => b.left >= r.left && b.right <= r.right + 0.5), name: li.querySelector('.nm').getBoundingClientRect().width }; }""")
+        return out["n"] == 3 and out["inside"] and out["name"] >= 120, out
+    step("ボタンが3つ並んでも、幅380ではみ出さず名前が読める", narrow)
+    check("ページのエラーなし（消す）", not errors, "; ".join(errors))
+    ctx.close()
+
+
+def scenario_storage(browser):
+    """端末に保存できないとき（レビュー #2 #5 #6）"""
+    drive = FakeDrive(OUT)
+    ctx, page, errors = new_page(browser, drive, init=PUT_FAIL, patch=FAST)
+    page.on("dialog", lambda d: d.accept())
+    quick_setup(page)
+
+    def sending():
+        n = len(drive.uploads())
+        page.evaluate("() => { window.__putFail = (v) => v.state === 'sending'; }")
+        shoot_send(page); page.wait_for_timeout(300); shoot_send(page)
+        wait_idle(page, 8000)
+        return len(drive.uploads()) == n + 2, states(page)
+    step("送る途中の記録を保存できなくても、止まらずに送る（#2）", sending)
+    page.evaluate("() => { window.__putFail = null; }")
+
+    def single():
+        page.reload(); page.wait_for_function("window.__dcc", timeout=15000); wait_idle(page)
+        n = len(drive.uploads())
+        page.evaluate("() => { window.__putFail = () => true; }")
+        shoot_send(page)
+        page.wait_for_selector("#queue li.note:has-text('保存できませんでした')", timeout=8000)
+        wait_idle(page, 8000)
+        return len(drive.uploads()) == n + 1, states(page)
+    step("撮った1枚を端末に保存できなくても、捨てずに送って知らせる（#6）", single)
+    page.evaluate("() => { window.__putFail = null; }")
+
+    def drafts():
+        page.click("#modeBtn")
+        for _ in range(2):
+            page.wait_for_function(READY, timeout=15000); page.click("#shutter")
+        page.wait_for_function("window.__dcc.outbox.drafts().length === 2 && window.__dcc.outbox.drafts().every(i => !i.saving && i.blob)", timeout=20000)
+        page.wait_for_timeout(800)
+        n = len(drive.uploads())
+        drive.offline = True
+        page.evaluate("() => { window.__putFail = () => true; }")
+        page.click("#batchBtn"); page.click("#batchSend")
+        page.wait_for_timeout(2500)
+        alive = page.evaluate("window.__dcc.outbox.list().length")
+        page.reload()                                  # 送れないまま閉じる → 前に保存したものは残っている
+        page.wait_for_function("window.__dcc", timeout=15000)
+        left = page.evaluate("window.__dcc.outbox.list().length")
+        drive.offline = False
+        return alive == 2 and left == 2 and len(drive.uploads()) == n, (alive, left)
+    step("送るときに保存し直せなくても、前に保存した写真は消えない（#6）", drafts)
+    page.evaluate("window.__dcc.outbox.drafts().forEach(i => window.__dcc.outbox.removeDraft(i.id))")
+    page.wait_for_timeout(500)
+
+    def picked():
+        page.evaluate("() => { window.__putFail = () => true; }")
+        f = OUT / "pick" / "nosave.csv"
+        f.parent.mkdir(exist_ok=True)
+        f.write_bytes(b"a,b")
+        page.click("#pickBtn")
+        page.set_input_files("#pickInput", [str(f)])
+        page.wait_for_function("window.__dcc.outbox.notes.some(n => n.text.includes('nosave.csv'))", timeout=8000)
+        n = page.evaluate("window.__dcc.outbox.list().length")
+        page.click("#batchBack")
+        return n == 0, n
+    step("選んだものを端末に保存できなければ、一覧に残さず知らせる（#5）", picked)
+
+    def burst():
+        page.wait_for_function(READY, timeout=15000); page.click("#shutter")
+        page.wait_for_selector("#queue li.note:has-text('ページを閉じる前に送ってください')", timeout=8000)
+        n = len(drive.uploads())
+        page.click("#batchBtn"); page.click("#batchSend")
+        wait_idle(page, 8000)
+        return len(drive.uploads()) == n + 1, states(page)
+    step("連続で撮った写真を保存できなくても、持っておいて送れる（#5）", burst)
+    check("ページのエラーなし（保存できない）", not errors, "; ".join(errors))
+    ctx.close()
+
+
+def scenario_login_parts(browser):
+    """はじめての設定のやり直し・ログインの部品の読み直し（レビュー #9 #12）"""
+    drive = FakeDrive(OUT)
+    ctx, page, errors = new_page(browser, drive, patch=FAST)
+
+    def twice():
+        page.goto(URL)
+        page.click(".tpl:has-text('レシート・経費')")
+        page.click("#setup button:has-text('次へ')")
+        drive.fail_folder_creates = 99
+        page.click("#setup button:has-text('Google ドライブとつなぐ')")
+        page.wait_for_selector("#setup button:has-text('もう一度つなぐ')", timeout=8000)
+        page.click("#setup button:has-text('もう一度つなぐ')")
+        page.wait_for_timeout(1000)
+        drive.fail_folder_creates = 0
+        page.click("#setup button:has-text('もう一度つなぐ')")
+        page.wait_for_selector("#setup h1:has-text('準備ができました')", timeout=8000)
+        page.click("#setup button:has-text('撮りはじめる')")
+        n = page.evaluate("window.__dcc.settings().connections.length")
+        return n == 1 and dests(page) == ["未整理", "レシート", "請求書", "通帳"], (n, dests(page))
+    step("はじめての設定で［もう一度つなぐ］を押しても、つなぎ先は1つ（#9）", twice)
+    ctx.close()
+
+    drive = FakeDrive(OUT)
+    ctx, page, errors = new_page(browser, drive, patch=FAST)
+    st = {"down": True}
+    ctx.route(re.compile(r"^https://accounts\.google\.com/gsi/client.*"), lambda r: r.abort() if st["down"] else r.fallback())
+
+    def gis():
+        page.goto(URL)
+        page.click(".tpl:has-text('自分で決める')")
+        page.click("#setup button:has-text('次へ')")
+        page.wait_for_timeout(500)
+        page.click("#setup button:has-text('Google ドライブとつなぐ')")
+        page.wait_for_selector("#setup button:has-text('もう一度つなぐ')", timeout=8000)
+        st["down"] = False
+        page.evaluate("window.dispatchEvent(new Event('online'))")   # 電波が戻った
+        page.wait_for_timeout(800)
+        page.click("#setup button:has-text('もう一度つなぐ')")
+        page.wait_for_selector("#setup h1:has-text('準備ができました')", timeout=8000)
+        return True
+    step("電波なしで開いても、電波が戻るとログインの部品を読み直してログインできる（#12）", gis)
+    ctx.close()
+
+
+def scenario_sw(p):
+    """電波なしで開く仕組み（sw.js）: 新しい版に替わる・答えが来ないときは端末の写しで開く（レビュー #14）"""
+    st = {"mode": "ok", "ver": "9.0.1"}
+    release = threading.Event()
+
+    class H(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if st["mode"] == "hang":
+                release.wait(40)
+                return
+            path = urlpath(self.path)
+            f = REPO / path
+            if not f.is_file():
+                self.send_response(404); self.end_headers(); return
+            body = f.read_bytes()
+            if path.endswith("config.js"):
+                body = re.sub(rb"VERSION: '[^']*'", b"VERSION: '" + st["ver"].encode() + b"'", body)
+            ctype = {".js": "text/javascript; charset=utf-8", ".html": "text/html; charset=utf-8", ".png": "image/png"}.get(f.suffix, "application/json")
+            self.send_response(200)
+            self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(body))); self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    def urlpath(u):
+        u = u.split("?")[0].lstrip("/")
+        return u + "index.html" if u == "" or u.endswith("/") else u
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    srv.daemon_threads = True
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url = f"http://localhost:{srv.server_address[1]}/next/"
+    browser = p.chromium.launch(channel="chrome", headless=False, args=[
+        "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE localhost"])
+    ctx = browser.new_context(viewport={"width": 380, "height": 800}, permissions=["camera"])
+    page = ctx.new_page()
+    ver = lambda: page.inner_text("#ver")   # noqa: E731
+    try:
+        page.goto(url)
+        page.wait_for_function("window.__dcc", timeout=15000)
+        page.evaluate("navigator.serviceWorker.ready.then(() => true)")
+        page.wait_for_function("navigator.serviceWorker.controller", timeout=15000)
+        page.reload(); page.wait_for_function("window.__dcc", timeout=15000)
+
+        def newver():
+            st["ver"] = "9.0.2"
+            page.reload(); page.wait_for_function("window.__dcc", timeout=15000)
+            return ver() == "v9.0.2", ver()
+        step("新しい版を上げると、開き直しただけで替わる（sw.js）", newver)
+
+        def hang():
+            st["mode"] = "hang"; st["ver"] = "9.0.3"
+            t0 = time.time()
+            page.goto(url, timeout=15000, wait_until="commit")
+            page.wait_for_function("window.__dcc", timeout=15000)
+            return ver() == "v9.0.2", f"{ver()} {time.time() - t0:.1f}秒で開いた"
+        step("つながっているふりで答えが来なくても、端末の写しで開く（#14）", hang)
+
+        def back():
+            st["mode"] = "ok"
+            page.goto(url, timeout=15000)
+            page.wait_for_function("window.__dcc", timeout=15000)
+            return ver() == "v9.0.3", ver()
+        step("電波が直ったあとに開き直すと、新しい版に替わる（sw.js）", back)
+
+        def down():
+            ctx.set_offline(True)
+            page.goto(url, timeout=15000)
+            page.wait_for_function("window.__dcc", timeout=15000)
+            ctx.set_offline(False)
+            return ver() == "v9.0.3", ver()
+        step("電波なしでも開く（sw.js）", down)
+    finally:
+        release.set()
+        browser.close()
+        srv.shutdown()
+
+
 def main():
+    only = sys.argv[3].split(",") if len(sys.argv) > 3 else None   # 一部だけ回すとき: 3つ目に scenario の名前（カンマ区切り）
     with sync_playwright() as p:
         browser = p.chromium.launch(channel="chrome", headless=False, args=[
             "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"])
-        for sc in (scenario_fresh, scenario_pilot, scenario_cellular):
+        for sc in (scenario_fresh, scenario_pilot, scenario_cellular, scenario_reopen, scenario_net, scenario_discard, scenario_storage, scenario_login_parts):
+            if only and sc.__name__ not in only:
+                continue
             try:
                 sc(browser)
             except Exception as e:
                 check(sc.__name__ + " が最後まで走る", False, repr(e)[:400])
         browser.close()
+        if not only or "scenario_sw" in only:
+            try:
+                scenario_sw(p)
+            except Exception as e:
+                check("scenario_sw が最後まで走る", False, repr(e)[:400])
     ng = [r for r in results if not r[1]]
     print(f"\n{len(results) - len(ng)}/{len(results)} OK")
     sys.exit(1 if ng else 0)

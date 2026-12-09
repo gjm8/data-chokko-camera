@@ -2,7 +2,7 @@
 import { CONFIG, MB } from './config.js';
 import { settings } from './settings.js';
 import { storageInfo } from './db.js';
-import { makeThumb, mediaDuration, encodeJpeg, stampOf, fmtSize } from './photo.js';
+import { makeThumbs, mediaDuration, encodeJpeg, stampOf, fmtSize } from './photo.js';
 import * as outbox from './outbox.js';
 
 // 大きさによらず元のまま送る画像の種類（拡張子）
@@ -74,7 +74,7 @@ async function addOne(f, type, kind) {
   const it = {
     id: outbox.newId(), blob, type, size: blob.size, ext, stamp: stampOf(new Date(at)), capturedAt: at,
     source: 'picked', origName: f.name,
-    thumb: await makeThumb(blob, type),
+    ...await makeThumbs(blob, type),
     duration: kind === 'video' || kind === 'audio' ? await mediaDuration(blob, type) : undefined,
   };
   await outbox.addDraft(it);

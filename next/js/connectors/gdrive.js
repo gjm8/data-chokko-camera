@@ -40,32 +40,74 @@ function finish(err, tok) {
   const p = pending; pending = null;
   if (p) err ? p.rej(err) : p.res(tok);
 }
-// GIS の読み込みを待つ（押したときにすぐ窓を開けるように、起動時に呼んでおく）
-export async function preloadGis() { for (let i = 0; i < 100 && !initGis(); i++) await new Promise((r) => setTimeout(r, 100)); }
+// ログインの部品（Google Identity Services）を読む。電波なしで開いたときなど、読めなかったら、電波が戻ったとき・ログインを押したときに読み直す
+let loading = false;
+function loadGis() {
+  if (loading || initGis()) return;
+  loading = true;
+  const s = document.createElement('script');
+  s.src = 'https://accounts.google.com/gsi/client'; s.async = true;
+  const end = () => { clearTimeout(t); loading = false; if (!initGis()) s.remove(); };
+  const t = setTimeout(end, CONFIG.API_MS);
+  s.onload = s.onerror = end;
+  document.head.append(s);
+}
+// 押したときにすぐ窓を開けるように、起動時に呼んでおく
+export function preloadGis() { loadGis(); window.addEventListener('online', loadGis); }
+
+/* ---- 通信（時間切れつき）。答えを最後まで受け取ってから返す。切れた・時間切れは「つながらない」にする ---- */
+const netError = (timedOut) => new NetError(timedOut ? '時間内に答えがありませんでした' : navigator.onLine === false ? '電波がありません' : 'つながりません');
+// 短いやりとり
+async function request(url, opts = {}) {
+  const ac = new AbortController();
+  const t = setTimeout(() => ac.abort(), CONFIG.API_MS);
+  try {
+    const r = await fetch(url, { ...opts, signal: ac.signal });
+    return { status: r.status, ok: r.ok, headers: r.headers, text: await r.text() };
+  } catch { throw netError(ac.signal.aborted); }
+  finally { clearTimeout(t); }
+}
+// ファイルの中身を送る。大きさや回線の速さで時間が変わるので、全体の時間ではなく「進んでいるか」で見る（fetch では進み具合が分からないため XMLHttpRequest を使う）
+function sendBody(url, { method, headers, body }) {
+  return new Promise((res, rej) => {
+    const x = new XMLHttpRequest();
+    let t = 0, timedOut = false;
+    const watch = (ms) => { clearTimeout(t); t = setTimeout(() => { timedOut = true; x.abort(); }, ms); };
+    x.open(method, url);
+    for (const [k, v] of Object.entries(headers)) x.setRequestHeader(k, v);
+    x.upload.onprogress = (e) => watch(e.loaded < e.total ? CONFIG.STALL_MS : CONFIG.REPLY_MS);
+    x.upload.onload = () => watch(CONFIG.REPLY_MS);
+    x.onload = () => { clearTimeout(t); res({ status: x.status, ok: x.status >= 200 && x.status < 300, headers: { get: (k) => x.getResponseHeader(k) }, text: x.responseText }); };
+    x.onerror = x.onabort = () => { clearTimeout(t); rej(netError(timedOut)); };
+    watch(CONFIG.STALL_MS);
+    x.send(body);
+  });
+}
+// 答えの中身を読む。途中で切れて読めないときも「つながらない」（届いたかもしれないので、次に通し番号で確かめる）
+function parse(r) { try { return JSON.parse(r.text); } catch { throw new NetError('答えを最後まで受け取れませんでした'); } }
 
 /* ---- Drive API ---- */
-async function check(conn, r) {
+function check(conn, r) {
   if (r.status === 401) { clearTok(conn); throw new LoginNeeded(); }
-  if (r.ok) return r.status === 204 ? null : r.json();
+  if (r.ok) return r.status === 204 ? null : parse(r);
   let msg = String(r.status), reason = '';
   try {
-    const j = await r.json();
+    const j = JSON.parse(r.text);
     msg += ' ' + ((j.error && j.error.message) || '');
     reason = (j.error && j.error.errors && j.error.errors[0] && j.error.errors[0].reason) || '';
   } catch {}
   if (reason === 'storageQuotaExceeded') throw new OtherError('Google ドライブの容量がいっぱいです');
-  if (r.status >= 500 || r.status === 429 || /rateLimitExceeded/.test(reason)) throw new NetError('相手が混んでいます（' + r.status + '）');
+  if (r.status >= 500 || r.status === 429 || /rateLimitExceeded/i.test(reason)) throw new NetError('相手が混んでいます（' + r.status + '）');
   if (r.status === 404) throw new ApiError(404, msg);
   throw new OtherError('理由: ' + msg);
 }
-async function api(conn, path, opts = {}, raw = false) {
+// how.big: ファイルの中身を送る／how.raw: 答えをそのまま返す（失敗の見分けは呼んだ側でする）
+async function api(conn, path, opts = {}, how = {}) {
   const t = getTok(conn);
   if (!valid(t)) throw new LoginNeeded();
-  let r;
-  try {
-    r = await fetch(path.startsWith('http') ? path : API + path, { ...opts, headers: { Authorization: 'Bearer ' + t.access_token, ...(opts.headers || {}) } });
-  } catch { throw new NetError(navigator.onLine === false ? '電波がありません' : 'つながりません'); }
-  return raw ? r : check(conn, r);
+  const o = { ...opts, headers: { Authorization: 'Bearer ' + t.access_token, ...(opts.headers || {}) } };
+  const r = await (how.big ? sendBody : request)(API + path, o);
+  return how.raw ? r : check(conn, r);
 }
 async function findFolder(conn, name, parentId) {
   const query = `name='${q(name)}' and mimeType='${FOLDER}' and trashed=false and '${parentId}' in parents`;
@@ -91,7 +133,15 @@ async function ensureRoot(conn) {
   conn.state.root = (await findFolder(conn, CONFIG.ROOT_NAME, 'root')) || (await makeFolder(conn, CONFIG.ROOT_NAME, 'root'));
   return conn.state.root;
 }
+// 月ごとのフォルダの控え（送り先のフォルダ/名前 → フォルダ）。「フォルダが無い」と言われたら捨てて、次に探し直す・作り直す
 const childCache = new Map();
+function dropChild(folderId) { for (const [k, v] of childCache) if (v === folderId) childCache.delete(k); }
+// この通し番号のファイルが、もう届いていれば、その番号を返す（二重に上げないため。7-3）
+async function findSent(conn, id) {
+  const query = `appProperties has { key='dccId' and value='${q(id)}' } and trashed=false`;
+  const r = await api(conn, '/drive/v3/files?spaces=drive&pageSize=1&fields=files(id)&q=' + encodeURIComponent(query));
+  return r.files && r.files.length ? r.files[0].id : null;
+}
 
 /* ---- 送る ---- */
 function multipart(meta, blob, type) {
@@ -104,10 +154,6 @@ function multipart(meta, blob, type) {
     ]),
   };
 }
-async function put(url, headers, body) {
-  try { return await fetch(url, { method: 'PUT', headers, body }); }
-  catch { throw new NetError(navigator.onLine === false ? '電波がありません' : 'つながりません'); }
-}
 const nextOffset = (r) => { const rg = r.headers.get('Range'); return rg ? Number(rg.split('-')[1]) + 1 : 0; };
 
 export const gdrive = {
@@ -119,7 +165,10 @@ export const gdrive = {
   connect(conn, opts = {}) {
     const t = getTok(conn);
     if (valid(t) && !opts.select) return Promise.resolve(t.access_token);
-    if (!initGis()) return Promise.reject(new LoginNeeded('ログインの準備中です。少し待ってもう一度押してください'));
+    if (!initGis()) {
+      loadGis();
+      return Promise.reject(new LoginNeeded(navigator.onLine === false ? '電波がありません。つながってから、もう一度押してください' : 'ログインの準備中です。少し待ってもう一度押してください'));
+    }
     if (pending) return pending.promise;
     let res, rej;
     const promise = new Promise((a, b) => { res = a; rej = b; });
@@ -173,27 +222,34 @@ export const gdrive = {
       try {
         const r = await api(conn, '/upload/drive/v3/files?uploadType=multipart&fields=id', {
           method: 'POST', headers: { 'Content-Type': `multipart/related; boundary=${boundary}` }, body,
-        });
+        }, { big: true });
         if (hooks.progress) hooks.progress(total, total);
         return { remoteId: r.id };
-      } catch (e) { if (e instanceof ApiError && e.status === 404) throw new NoFolder(); throw e; }
+      } catch (e) { if (e instanceof ApiError && e.status === 404) { dropChild(folderId); throw new NoFolder(); } throw e; }
     }
     // 分けて送る: 前回の受付があれば「どこまで届いたか」を聞いて続きから
     let url = hooks.session && hooks.session.url, offset = 0;
     if (url) {
-      const r = await put(url, { 'Content-Range': `bytes */${total}` });
-      if (r.status === 200 || r.status === 201) { const j = await r.json(); return { remoteId: j.id }; }
+      const r = await request(url, { method: 'PUT', headers: { 'Content-Range': `bytes */${total}` } });
+      if (r.status === 200 || r.status === 201) return { remoteId: parse(r).id };
       if (r.status === 308) offset = nextOffset(r);
-      else url = null;   // 受付が切れていたら作り直す
+      else if (r.status >= 500 || r.status === 429) throw new NetError('相手が混んでいます（' + r.status + '）');   // 受付は残っているので、あとで聞き直す
+      else {
+        // 受付が切れていた。送り終えたあとに切れたのかもしれないので、新しい受付の前に通し番号で確かめる
+        const sent = await findSent(conn, meta.id);
+        if (sent) return { remoteId: sent };
+        if (hooks.setSession) await hooks.setSession(null);
+        url = null;
+      }
     }
     if (!url) {
       const r = await api(conn, '/upload/drive/v3/files?uploadType=resumable&fields=id', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': type, 'X-Upload-Content-Length': String(total) },
         body: JSON.stringify(fileMeta),
-      }, true);
-      if (r.status === 404) throw new NoFolder();
-      if (!r.ok) await check(conn, r);
+      }, { raw: true });
+      if (r.status === 404) { dropChild(folderId); throw new NoFolder(); }
+      if (!r.ok) check(conn, r);
       url = r.headers.get('Location');
       if (!url) throw new OtherError('分けて送る受付ができませんでした');
       if (hooks.setSession) await hooks.setSession({ url, total });
@@ -202,7 +258,7 @@ export const gdrive = {
     let stuck = 0;
     while (offset < total) {
       const end = Math.min(total, offset + CONFIG.CHUNK);
-      const r = await put(url, { 'Content-Range': `bytes ${offset}-${end - 1}/${total}` }, blob.slice(offset, end));
+      const r = await sendBody(url, { method: 'PUT', headers: { 'Content-Range': `bytes ${offset}-${end - 1}/${total}` }, body: blob.slice(offset, end) });
       if (r.status === 308) {
         const n = nextOffset(r);
         stuck = n > offset ? 0 : stuck + 1;
@@ -212,22 +268,18 @@ export const gdrive = {
         continue;
       }
       if (r.status === 200 || r.status === 201) {
-        const j = await r.json();
+        const id = parse(r).id;
         if (hooks.progress) hooks.progress(total, total);
-        return { remoteId: j.id };
+        return { remoteId: id };
       }
       if (r.status === 404 || r.status === 410) { if (hooks.setSession) await hooks.setSession(null); throw new NetError('受付が切れました。最初から送り直します'); }
       if (r.status >= 500) throw new NetError('相手が混んでいます（' + r.status + '）');
-      await check(conn, r);
+      check(conn, r);
     }
     throw new NetError('送り終わりを確かめられませんでした');
   },
   // この通し番号のファイルが、もう届いていないか（二重に上げないため。7-3）
-  async exists(conn, id) {
-    const query = `appProperties has { key='dccId' and value='${q(id)}' } and trashed=false`;
-    const r = await api(conn, '/drive/v3/files?spaces=drive&pageSize=1&fields=files(id)&q=' + encodeURIComponent(query));
-    return !!(r.files && r.files.length);
-  },
+  async exists(conn, id) { return !!(await findSent(conn, id)); },
   folderUrl(conn, folderId) { return 'https://drive.google.com/drive/folders/' + encodeURIComponent(folderId); },
   disconnect(conn) {
     const t = getTok(conn);

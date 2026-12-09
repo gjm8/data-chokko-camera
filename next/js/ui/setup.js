@@ -36,14 +36,15 @@ function step2() {
     el('p', { class: 'note', text: `写真を送る先とつなぎます。いまは Google ドライブだけです。ドライブに「データ直行カメラ」フォルダを作り、その中に ${t.dests.join('・')} を用意します。` }),
     el('p', { class: 'note', text: '「このアプリは Google で確認されていません」と出たら［続行］、次の画面ではチェックを入れて［続行］を押してください（テスト中のアプリのため）。' }));
   const btn = el('button', { type: 'button', class: 'btn wide', text: existing ? `${existing.account || 'Google ドライブ'} を使う` : 'Google ドライブとつなぐ' });
+  // 途中で失敗して［もう一度つなぐ］を押しても、同じつなぎ先を使う（押すたびに作ると、同じアカウントのつなぎ先が増えるため）
+  const conn = existing || { id: nextConnId(), type: type.type, name: type.label, account: '', state: {} };
   // ★押した処理の中でつなぐ（ログインの窓）
   btn.onclick = () => {
-    const conn = existing || { id: nextConnId(), type: type.type, name: type.label, account: '', state: {} };
     btn.disabled = true; btn.textContent = 'つないでいます…'; err.textContent = '';
     type.connect(conn)
       .then(async () => {
         if (!conn.account && type.whoami) conn.account = await type.whoami(conn);
-        if (!existing) S.connections.push(conn);
+        if (!S.connections.includes(conn)) S.connections.push(conn);
         save();
         let folders = await type.listFolders(conn);
         for (const name of t.dests) if (!folders.some((f) => f.name === name)) folders.push(await type.createFolder(conn, name));

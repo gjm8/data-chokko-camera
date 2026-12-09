@@ -24,7 +24,7 @@ function run(mode, fn) {
 }
 
 // 保存する形（画面だけで使う値は入れない）
-const KEEP = ['id', 'seq', 'blob', 'thumb', 'name', 'stamp', 'ext', 'type', 'size', 'source', 'capturedAt',
+const KEEP = ['id', 'seq', 'blob', 'thumb', 'view', 'name', 'stamp', 'ext', 'type', 'size', 'source', 'capturedAt',
   'destId', 'destName', 'state', 'tries', 'lastError', 'errCode', 'blur', 'upload', 'maybeSent', 'forceNow', 'origName', 'duration'];
 const pack = (it) => { const o = {}; for (const k of KEEP) if (it[k] !== undefined) o[k] = it[k]; return o; };
 

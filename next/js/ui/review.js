@@ -25,7 +25,7 @@ export function openBatch() { $('batch').hidden = false; pushScreen('batch', hid
 function hideBatch() { $('batch').hidden = true; }
 export function closeBatch() { if (!closeScreen('batch')) hideBatch(); }
 
-/* ---- 選び足す（［＋ 写真・動画］［＋ 音声］）。選ぶたびにこの画面の一覧に足す ---- */
+/* ---- 選び足す（［＋ 写真・動画］［＋ ファイル］）。選ぶたびにこの画面の一覧に足す ---- */
 function pickFiles(kind) {
   const inp = $('pickInput');
   inp.value = '';
@@ -51,7 +51,7 @@ export function renderBatch() {
   $('batchTitle').textContent = ds.length ? `${picked ? '送るもの' : '撮った写真'} ${ds.length}${unitOf(ds)}` : '送るもの';
   $('batchHint').hidden = ds.length === 0;
   const d = currentDest(); $('batchDest').textContent = d ? d.name : '';
-  $('batchSend').textContent = ds.length ? `まとめて送る（${ds.length}${unitOf(ds)}）` : 'まとめて送る';
+  $('batchSend').textContent = ds.length > 1 ? `${ds.length}件を送る` : '送る';   // 1件のときに「まとめて」と言わない（6-6）
   $('batchSend').disabled = ds.length === 0;
   const grid = $('grid');
   grid.innerHTML = '';
@@ -59,9 +59,8 @@ export function renderBatch() {
   ds.forEach((it, i) => {
     const k = kindOf(it);
     const cell = el('div', { class: 'cell' + (it.blur ? ' blur' : '') });
-    // 小さい絵が作れた＝ブラウザで読める画像。読めない画像（HEIC など）は印を出す
-    if (k === 'image' && it.thumb) cell.append(el('img', { alt: `${i + 1}つ目`, src: (it.blob && urlOf(it)) || it.thumb }));
-    else if (it.thumb) cell.append(el('img', { alt: `${i + 1}つ目`, src: it.thumb }));
+    // 縮めた絵を出す（原寸の写真を何十枚も並べると、メモリが足りなくなるため）。絵が作れないもの（HEIC・音声など）は印を出す
+    if (it.view || it.thumb) cell.append(el('img', { alt: `${i + 1}つ目`, src: it.view || it.thumb }));
     else if (k === 'audio') cell.append(el('span', { class: 'icon', text: '♪' }));
     else if (k === 'video') cell.append(el('span', { class: 'icon', text: '▶' }));
     else cell.append(el('span', { class: 'icon ext', text: (it.ext || 'file').toUpperCase() }));   // 絵の出ないファイルは拡張子で見分ける

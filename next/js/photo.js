@@ -48,13 +48,17 @@ export async function jpegInfo(blob) {
   return { width: swap ? h : w, height: swap ? w : h };
 }
 
-// ぼやけの数字: 幅 480 に縮めた白黒の絵で、輪郭の強さのばらつきを 8×6 の区画ごとに測り、上位1割の平均
-export async function blurScore(blob) {
+// 写真を幅 480 に縮めた絵（ぼやけの数字と、一覧に出す絵の両方に使う）
+export async function shrink(blob) {
   const bmp = await createImageBitmap(blob, { resizeWidth: 480, resizeQuality: 'medium' });
   const c = document.createElement('canvas'); c.width = bmp.width; c.height = bmp.height;
-  const g = c.getContext('2d', { willReadFrequently: true });
-  g.drawImage(bmp, 0, 0); bmp.close && bmp.close();
-  const { data, width: W, height: H } = g.getImageData(0, 0, c.width, c.height);
+  c.getContext('2d', { willReadFrequently: true }).drawImage(bmp, 0, 0);
+  bmp.close && bmp.close();
+  return c;
+}
+// ぼやけの数字: 幅 480 に縮めた白黒の絵（shrink）で、輪郭の強さのばらつきを 8×6 の区画ごとに測り、上位1割の平均
+export function blurScore(c) {
+  const { data, width: W, height: H } = c.getContext('2d').getImageData(0, 0, c.width, c.height);
   const gray = new Float32Array(W * H);
   for (let i = 0, j = 0; i < W * H; i++, j += 4) gray[i] = 0.299 * data[j] + 0.587 * data[j + 1] + 0.114 * data[j + 2];
   const LW = W - 2, LH = H - 2, th = Math.floor(LH / 8), tw = Math.floor(LW / 6), vals = [];
@@ -74,21 +78,22 @@ export async function blurScore(blob) {
   return top.reduce((a, b) => a + b, 0) / top.length;
 }
 
-// 小さい絵（一覧に出す用・幅 240）。画像は読み込んで縮める。動画は先頭の1コマ。音声と読めない画像は null
-export async function makeThumb(blob, type) {
+// 小さい絵 { thumb: 下の列に出す用, view: 一覧に出す用 }。画像は読み込んで縮める。動画は先頭の1コマ。音声と読めない画像は空
+export async function makeThumbs(blob, type) {
   try {
     if (type.startsWith('image/')) {
       const bmp = await createImageBitmap(blob);
-      const out = drawSmall(bmp, bmp.width, bmp.height);
+      const out = thumbsOf(bmp, bmp.width, bmp.height);
       bmp.close && bmp.close();
       return out;
     }
-    if (type.startsWith('video/')) return await videoFrame(blob);
+    if (type.startsWith('video/')) return (await videoFrame(blob)) || {};
   } catch {}
-  return null;
+  return {};
 }
-function drawSmall(src, w, h) {
-  const s = Math.min(1, 240 / w);
+export const thumbsOf = (src, w, h) => ({ thumb: drawSmall(src, w, h, CONFIG.THUMB_W), view: drawSmall(src, w, h, CONFIG.VIEW_W) });
+function drawSmall(src, w, h, max) {
+  const s = Math.min(1, max / w);
   const c = document.createElement('canvas');
   c.width = Math.max(1, Math.round(w * s)); c.height = Math.max(1, Math.round(h * s));
   c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
@@ -102,7 +107,7 @@ function videoFrame(blob) {
     const t = setTimeout(() => done(null), 6000);
     v.muted = true; v.playsInline = true; v.preload = 'auto';
     v.onloadeddata = () => { try { v.currentTime = Math.min(0.1, (v.duration || 1) / 2); } catch { done(null); } };
-    v.onseeked = () => { try { done(drawSmall(v, v.videoWidth, v.videoHeight)); } catch { done(null); } };
+    v.onseeked = () => { try { done(thumbsOf(v, v.videoWidth, v.videoHeight)); } catch { done(null); } };
     v.onerror = () => done(null);
     v.src = url;
   });

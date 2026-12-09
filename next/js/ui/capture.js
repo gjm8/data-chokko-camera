@@ -1,11 +1,11 @@
 // 撮る画面（1枚ずつ／連続）・送信の行・撮りためた列・ファイルから送る（パイロット版 v0.4.3 の操作をそのまま引き継ぐ）
-import { $, el } from './common.js';
+import { $, el, confirmBox } from './common.js';
 import { CONFIG } from '../config.js';
 import { settings, save, currentDest, connById } from '../settings.js';
 import { connectorOf } from '../connectors/index.js';
 import * as outbox from '../outbox.js';
 import * as pick from '../pick.js';
-import { blurScore, stampOf, fmtSize } from '../photo.js';
+import { shrink, blurScore, thumbsOf, stampOf, fmtSize } from '../photo.js';
 import { openDestSheet } from './dests.js';
 import { openBatch } from './review.js';
 import { pushScreen, closeScreen } from './nav.js';
@@ -94,7 +94,7 @@ function shootSingle() {
       img.src = cur.url;
       camera.setEnabled(false);   // 確認画面のあいだは裏の映像を止める
     }
-    if (settings().blurWarn) blurScore(blob).then((s) => { cur.blur = s < CONFIG.BLUR_LIMIT; if (current === cur) $('reviewBlur').hidden = !cur.blur; }).catch(() => {});
+    if (settings().blurWarn) shrink(blob).then((c) => { cur.blur = blurScore(c) < CONFIG.BLUR_LIMIT; if (current === cur) $('reviewBlur').hidden = !cur.blur; }).catch(() => {});
     return blob;
   });
   cur.blobP.catch((e) => { if (current === cur) closeReview(); outbox.note('撮影に失敗: ' + e.message); });
@@ -130,10 +130,11 @@ function shootBurst() {
   if (outbox.drafts().length >= CONFIG.MAX_BATCH) { outbox.note(CONFIG.MAX_BATCH + '件までです。［確認する］から送ってください'); return; }
   const it = newShot();
   const c = document.createElement('canvas');
-  if (camera.grabFrame(c, 240)) it.thumb = c.toDataURL('image/jpeg', 0.7);
+  if (camera.grabFrame(c, CONFIG.VIEW_W)) Object.assign(it, thumbsOf(c, c.width, c.height));   // 押した瞬間の絵をすぐ出す
   flash();
   it.blobP = startCapture().then((blob) => {
-    if (settings().blurWarn) blurScore(blob).then((s) => { it.blur = s < CONFIG.BLUR_LIMIT; outbox.touch(it); }).catch(() => {});
+    // 小さい絵を、送る写真そのものから作り直す（一覧で見えるものと送るものを同じにする）
+    shrink(blob).then((s) => { Object.assign(it, thumbsOf(s, s.width, s.height)); if (settings().blurWarn) it.blur = blurScore(s) < CONFIG.BLUR_LIMIT; outbox.touch(it); }).catch(() => {});
     return blob;
   });
   outbox.addDraft(it).catch((e) => outbox.note('撮影に失敗: ' + e.message));
@@ -171,14 +172,19 @@ function row(cls, st, name, msg, buttons = []) {
   const nm = el('span', { class: 'nm', text: name });
   if (msg) nm.append(el('span', { class: 'msg', text: msg }));
   li.append(nm);
-  for (const [label, fn] of buttons) li.append(el('button', { type: 'button', text: label, onclick: fn }));
+  if (buttons.length) li.append(el('span', { class: 'btns' }, buttons.map(([label, fn, sub]) => el('button', { type: 'button', class: sub ? 'sub2' : null, text: label, onclick: fn }))));
   return li;
+}
+// 送れなかったものを、送らずに消す
+async function discardFailed(it) {
+  const rest = it.source === 'camera' ? '撮った写真は、ほかに残っていません。' : 'スマホにある元のファイルは消えません。';
+  if (await confirmBox(`「${it.destName} / ${it.name}」を、送らずに消しますか？${rest}`, '消す')) outbox.discard(it.id);
 }
 export function renderQueue() {
   const all = outbox.list();
   const rows = [];
   for (const it of all.filter((i) => i.state === 'failed')) {
-    const btns = [['再送', () => outbox.retry(it.id)]];
+    const btns = [['再送', () => outbox.retry(it.id)], ['消す', () => discardFailed(it), true]];
     if (it.errCode === 'nofolder') btns.unshift(['未整理へ', () => outbox.toInbox(it.id)]);
     rows.push(row('failed', '✕ 送れませんでした', `${it.destName} / ${it.name}`, it.lastError, btns));
   }
@@ -242,7 +248,7 @@ export function bindCapture(openSettings) {
   $('shutter').onclick = onShutter;
   $('modeBtn').onclick = toggleMode;
   $('batchBtn').onclick = openBatch;
-  $('pickBtn').onclick = openBatch;   // 「送るもの」の画面を開き、そこで［＋ 写真・動画］［＋ 音声］から選ぶ
+  $('pickBtn').onclick = openBatch;   // 「送るもの」の画面を開き、そこで［＋ 写真・動画］［＋ ファイル］から選ぶ
   $('reviewTo').onclick = openDestSheet;
   $('retake').onclick = closeReview;
   $('send').onclick = onSend;

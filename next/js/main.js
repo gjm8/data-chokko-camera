@@ -25,6 +25,7 @@ function renderAll() {
 
 async function boot() {
   const S = load();
+  preloadGis();
   $('ver').textContent = 'v' + CONFIG.VERSION;
   const camera = createCamera();
   capture.setup(camera, login);
@@ -45,7 +46,6 @@ async function boot() {
   renderAll();
   if (!S.setupDone) openSetup();
 
-  preloadGis();
   capture.startCamera();
   // ログインが生きているつなぎ先は、送り先をつなぎ先から読み直す
   for (const conn of S.connections) if (connectorOf(conn).status(conn) !== 'needsLogin') refreshConn(conn);

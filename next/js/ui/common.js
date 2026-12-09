@@ -1,4 +1,6 @@
 // 画面の小道具
+import { pushScreen, closeScreen, isOpen } from './nav.js';
+
 export const $ = (id) => document.getElementById(id);
 
 // 要素を作る: el('button', { class: 'mini', text: '上へ', onclick }, 子…)
@@ -16,15 +18,17 @@ export function el(tag, props = {}, ...kids) {
   return e;
 }
 
-// 確かめの窓。はいなら true
+// 確かめの窓。はいなら true。戻るキーは［やめる］と同じ
 export function confirmBox(text, yes = 'はい', danger = true) {
+  if (isOpen('confirm')) return Promise.resolve(false);
   return new Promise((res) => {
+    let answer = false;
     $('cfText').textContent = text;
     $('cfYes').textContent = yes;
     $('cfYes').className = 'btn' + (danger ? ' danger' : '');
     $('confirm').hidden = false;
-    const close = (v) => { $('confirm').hidden = true; $('cfYes').onclick = $('cfNo').onclick = null; res(v); };
-    $('cfYes').onclick = () => close(true);
-    $('cfNo').onclick = () => close(false);
+    pushScreen('confirm', () => { $('confirm').hidden = true; $('cfYes').onclick = $('cfNo').onclick = null; res(answer); });
+    $('cfYes').onclick = () => { answer = true; closeScreen('confirm'); };
+    $('cfNo').onclick = () => closeScreen('confirm');
   });
 }
