@@ -1,5 +1,26 @@
 // 画面の小道具
 import { pushScreen, closeScreen, isOpen } from './nav.js';
+import { isApp } from '../platform.js';
+
+// 押した感じ（2026-12-09 社長「グイッと押した感」）: 押しているあいだ、ボタンを縮めて暗くする（index.html の .press）。
+// 軽く触れただけでも見えるよう、少なくとも 0.15 秒は出す。アプリでは、大事なボタン（撮る・送る・消す）を押したときに短く震える
+const BUZZ = '#shutter, #send, #batchSend, #viewDel, #grid .del, #cfYes, #waitAll, .wrow .mini, #queue li button';
+let pressed = null, since = 0;
+function release() {
+  const b = pressed;
+  if (!b) return;
+  pressed = null;
+  setTimeout(() => b.classList.remove('press'), Math.max(0, 150 - (performance.now() - since)));
+}
+document.addEventListener('pointerdown', (e) => {
+  const b = e.target.closest && e.target.closest('button');
+  if (!b || b.disabled) return;
+  release();
+  pressed = b; since = performance.now();
+  b.classList.add('press');
+  if (isApp && navigator.vibrate && b.matches(BUZZ)) { try { navigator.vibrate(15); } catch {} }
+}, true);
+for (const t of ['pointerup', 'pointercancel']) document.addEventListener(t, release, true);
 
 export const $ = (id) => document.getElementById(id);
 

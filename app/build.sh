@@ -19,6 +19,7 @@ VER=$(grep -o "VERSION: '[^']*'" "$SRC/js/config.js" | cut -d"'" -f2); CODE=$(ec
 sed -i -E "s/versionName \"[^\"]*\"/versionName \"$VER\"/; s/versionCode [0-9]+/versionCode $CODE/" $G
 M=android/app/src/main/AndroidManifest.xml
 grep -q 'xmlns:tools' $M || sed -i 's#<manifest xmlns:android="http://schemas.android.com/apk/res/android"#<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools"#' $M
+grep -q 'android.permission.VIBRATE' $M || sed -i 's#</manifest>#    <uses-permission android:name="android.permission.VIBRATE" />\n</manifest>#' $M   # 押したときに短く震える
 grep -q 'RECORD_AUDIO' $M || sed -i 's#</manifest>#    <uses-permission android:name="android.permission.RECORD_AUDIO" tools:node="remove" />\n</manifest>#' $M
 grep -q 'screenOrientation' $M || sed -i 's#android:name=".MainActivity"#android:name=".MainActivity"\n            android:screenOrientation="portrait"#' $M
 py -3 "$APP/icons.py" "$SRC/icons/icon-512.png" android/app/src/main/res

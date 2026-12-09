@@ -88,7 +88,8 @@ function sendBatch() {
 
 /* ---- 大きく見る: 左右に払うか ‹ › で前後へ ---- */
 let viewIdx = -1;
-function openViewer(id) { viewIdx = outbox.drafts().findIndex((i) => i.id === id); showViewer(); $('viewer').hidden = false; pushScreen('viewer', hideViewer); }
+// 大きく見る。撮る画面の下の小さな写真からも開く（そこで［これを消す］で消せる。2026-12-09 社長）
+export function openViewer(id) { viewIdx = outbox.drafts().findIndex((i) => i.id === id); showViewer(); $('viewer').hidden = false; pushScreen('viewer', hideViewer); }
 function stopMedia() { for (const m of [$('viewVideo'), $('viewAudio')]) { try { m.pause(); } catch {} m.removeAttribute('src'); } }
 function showViewer() {
   const ds = outbox.drafts();
@@ -109,12 +110,33 @@ function showViewer() {
   $('viewPrev').disabled = viewIdx <= 0;
   $('viewNext').disabled = viewIdx >= ds.length - 1;
 }
-function stepViewer(d) {
-  const n = viewIdx + d;
-  if (n < 0 || n >= outbox.drafts().length) return;
-  viewIdx = n; showViewer();
+/* ---- 写真の送り: 指についてきて、離すとスッと滑って替わる（2026-12-09 社長「写真の送りを滑らかなスライドにしたい」） ---- */
+const SLIDE_MS = 200;
+const layers = () => [$('viewImg'), $('viewVideo'), $('viewAudioBox')];
+function moveTo(x, ms) {
+  for (const e of layers()) { e.style.transition = ms ? `transform ${ms}ms ease-out` : 'none'; e.style.transform = x ? `translateX(${x}px)` : ''; }
 }
-function hideViewer() { stopMedia(); $('viewer').hidden = true; $('viewImg').removeAttribute('src'); viewIdx = -1; }
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+let sliding = false;
+export const viewerSliding = () => sliding;
+// d: 1 で次・-1 で前。今の写真を横へ滑らせて出し、次の写真を反対側から滑らせて入れる
+async function stepViewer(d) {
+  const n = viewIdx + d;
+  if (sliding) return;
+  if (n < 0 || n >= outbox.drafts().length) { moveTo(0, SLIDE_MS); return; }   // 端では元に戻すだけ
+  sliding = true;
+  try {
+    const W = $('viewer').clientWidth;
+    moveTo(-d * W, SLIDE_MS); await wait(SLIDE_MS);
+    viewIdx = n; showViewer();
+    moveTo(d * W, 0);
+    const img = $('viewImg');
+    if (!img.hidden && img.decode) await Promise.race([img.decode().catch(() => {}), wait(600)]);   // 絵ができてから入れる（白く飛ばないように）
+    void img.offsetWidth;
+    moveTo(0, SLIDE_MS);   // 滑り込みが始まったら、もう次に払える（続けて素早く払っても止まらないように）
+  } finally { sliding = false; }
+}
+function hideViewer() { stopMedia(); moveTo(0, 0); $('viewer').hidden = true; $('viewImg').removeAttribute('src'); viewIdx = -1; }
 function closeViewer() { if (!closeScreen('viewer')) hideViewer(); }
 async function deleteViewing() {
   const it = outbox.drafts()[viewIdx];
@@ -126,12 +148,28 @@ async function deleteViewing() {
   showViewer();
 }
 let swipe = null;
-function onDown(ev) { if (ev.target.closest('button, video, audio')) return; swipe = { x: ev.clientX, y: ev.clientY }; }
-function onUp(ev) {
+function onDown(ev) {
+  // ‹ › の上から始めても払える（画面の端からなぞるのは自然なため）。下のボタン・［← 戻る］・動画の操作の上は除く
+  if (sliding || ev.target.closest('.bar, #viewBack, video, audio')) return;
+  swipe = { x: ev.clientX, y: ev.clientY, t: performance.now(), dx: 0, horiz: null };
+}
+function onMove(ev) {
   if (!swipe) return;
   const dx = ev.clientX - swipe.x, dy = ev.clientY - swipe.y;
-  swipe = null;
-  if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy)) stepViewer(dx < 0 ? 1 : -1);   // 左へ払うと次
+  if (swipe.horiz == null && Math.abs(dx) + Math.abs(dy) > 8) swipe.horiz = Math.abs(dx) > Math.abs(dy);   // 横に動かしたときだけ
+  if (!swipe.horiz) return;
+  const n = outbox.drafts().length;
+  const edge = (dx > 0 && viewIdx <= 0) || (dx < 0 && viewIdx >= n - 1);
+  swipe.dx = dx;
+  moveTo(edge ? dx * 0.3 : dx, 0);   // 端では重く動く
+}
+function onUp() {
+  if (!swipe) return;
+  const s = swipe; swipe = null;
+  if (!s.horiz) { moveTo(0, 0); return; }
+  const fast = Math.abs(s.dx) / Math.max(1, performance.now() - s.t) > 0.5;   // さっと払った
+  if (Math.abs(s.dx) > $('viewer').clientWidth * 0.25 || (fast && Math.abs(s.dx) > 30)) stepViewer(s.dx < 0 ? 1 : -1);   // 左へ払うと次
+  else moveTo(0, SLIDE_MS);
 }
 
 export function bindReview() {
@@ -147,8 +185,9 @@ export function bindReview() {
   $('viewPrev').onclick = () => stepViewer(-1);
   $('viewNext').onclick = () => stepViewer(1);
   $('viewer').addEventListener('pointerdown', onDown);
+  $('viewer').addEventListener('pointermove', onMove);
   $('viewer').addEventListener('pointerup', onUp);
-  $('viewer').addEventListener('pointercancel', () => { swipe = null; });
+  $('viewer').addEventListener('pointercancel', () => { swipe = null; moveTo(0, SLIDE_MS); });
 }
 export const viewerOpen = () => !$('viewer').hidden;
 export function refreshViewer() { if (viewerOpen()) { const n = outbox.drafts().length; if (!n) closeViewer(); else { if (viewIdx >= n) viewIdx = n - 1; } } }

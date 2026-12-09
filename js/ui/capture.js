@@ -7,7 +7,7 @@ import * as outbox from '../outbox.js';
 import * as pick from '../pick.js';
 import { shrink, blurScore, thumbsOf, stampOf, fmtSize } from '../photo.js';
 import { openDestSheet } from './dests.js';
-import { openBatch } from './review.js';
+import { openBatch, openViewer } from './review.js';
 import { pushScreen, closeScreen } from './nav.js';
 import { askDiscard, openWaiting } from './waiting.js';
 import { isApp } from '../platform.js';
@@ -173,7 +173,7 @@ export function renderStrip() {
   strip.innerHTML = '';
   for (const it of ds) {
     const k = (it.type || '').split('/')[0];
-    const d = el('div', { class: 'th' + (it.blur ? ' blur' : '') });
+    const d = el('button', { type: 'button', class: 'th' + (it.blur ? ' blur' : ''), 'aria-label': '大きく見る・消す', onclick: () => openViewer(it.id) });   // 押すと大きく開き、［これを消す］で消せる
     if (it.thumb) d.append(el('img', { src: it.thumb, alt: '' }));
     else if (KIND_ICON[k]) d.append(KIND_ICON[k]);
     else d.append(el('span', { class: 'ext', text: (it.ext || 'file').toUpperCase() }));
