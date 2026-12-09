@@ -1,6 +1,6 @@
 """PC の通し試験の小道具: 偽の Google（ログイン・ドライブ）と、リポジトリのファイルを公開の住所で出す仕掛け。
 本物の Google にはつながない。ドライブの偽物は、2026-12-05 に本物で確かめた動き（通し番号で探す・分けて送る・
-どこまで届いたかを 308 と Range で返す）を真似る。"""
+どこまで届いたかを 308 と Range で返す）と、2026-12-09 に確かめた動き（ゴミ箱に入れたフォルダへ送っても 200 で受け取る）を真似る。"""
 import json
 import mimetypes
 import re
@@ -65,6 +65,7 @@ class FakeDrive:
         self.hang_lists = False         # フォルダを探す・読むに答えない
         self.cut_next_reply = 0         # 次の送信を受け取ったうえで、答えを途中で切る回数
         self.fail_folder_creates = 0    # 次のフォルダ作りを失敗させる回数
+        self.before_trash = set()       # フォルダをゴミ箱に入れる前から、その中にあったファイル
         self.creates = 0
         self.uploads_seen = 0
         self.chunks = []
@@ -79,6 +80,19 @@ class FakeDrive:
 
     def uploads(self):
         return [v for v in self.files.values() if v.get("mimeType") != FOLDER]
+
+    def in_trash(self, fid):
+        """自分か、親のどれかがゴミ箱に入っているか"""
+        f = self.files.get(fid)
+        return bool(f) and (f["trashed"] or any(self.in_trash(p) for p in f.get("parents", [])))
+
+    def trash(self, fid):
+        self.before_trash |= {k for k, v in self.files.items() if v.get("mimeType") != FOLDER}
+        self.files[fid]["trashed"] = True
+
+    def lost(self):
+        """ゴミ箱の中のフォルダに入ってしまったファイル（あってはならない）"""
+        return [v["name"] for k, v in self.files.items() if v.get("mimeType") != FOLDER and self.in_trash(k) and k not in self.before_trash]
 
     def data(self, f):
         return (self.out / ("upload_" + f["id"])).read_bytes()
@@ -95,8 +109,8 @@ class FakeDrive:
         return fid
 
     def _parent_ok(self, meta):
-        p = (meta.get("parents") or ["?"])[0]
-        return p in self.files and not self.files[p]["trashed"]
+        # 完全に消されたフォルダだけ 404。ゴミ箱に入れたフォルダへは、本物も受け取ってしまう（2026-12-09 に確かめた）
+        return (meta.get("parents") or ["?"])[0] in self.files
 
     def handle(self, route, request):
         url, m = request.url, request.method
@@ -182,19 +196,19 @@ class FakeDrive:
             f = self.files.get(mm.group(1))
             if not f:
                 return self._ok(route, {"error": {"message": "not found"}}, 404)
-            return self._ok(route, {"id": mm.group(1), "trashed": f["trashed"]})
+            return self._ok(route, {"id": mm.group(1), "trashed": self.in_trash(mm.group(1))})
         # 探す
         if "/drive/v3/files?" in url and m == "GET":
             qs = parse_qs(urlparse(url).query)["q"][0]
             ap = re.search(r"appProperties has \{ key='dccId' and value='(.*?)' \}", qs)
             if ap:
                 self.exists_queries += 1
-                hits = [{"id": k} for k, v in self.files.items() if (v.get("appProperties") or {}).get("dccId") == ap.group(1) and not v["trashed"]]
+                hits = [{"id": k} for k, v in self.files.items() if (v.get("appProperties") or {}).get("dccId") == ap.group(1) and not self.in_trash(k)]
                 return self._ok(route, {"files": hits})
             mname = re.search(r"name='(.*?)'", qs)
             name = mname.group(1) if mname else None
             parent = re.search(r"'([^']+)' in parents", qs).group(1)
             hits = [{"id": k, "name": v["name"]} for k, v in self.files.items()
-                    if (name is None or v["name"] == name) and parent in v.get("parents", []) and not v["trashed"] and v.get("mimeType") == FOLDER]
+                    if (name is None or v["name"] == name) and parent in v.get("parents", []) and not self.in_trash(k) and v.get("mimeType") == FOLDER]
             return self._ok(route, {"files": hits})
         return self._ok(route, {"error": {"message": "unhandled " + url}}, 400)

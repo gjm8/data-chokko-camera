@@ -214,7 +214,7 @@ def scenario_fresh(browser):
     check("ログインにメールのヒントを渡す", page.evaluate("window.__lastHint") == "tester@example.com")
 
     # ---- フォルダが消された ----
-    drive.files[subs["通帳"]]["trashed"] = True
+    drive.trash(subs["通帳"])
     page.click(".dest:has-text('通帳')")
     n = len(drive.uploads())
     shoot_send(page)
@@ -223,6 +223,7 @@ def scenario_fresh(browser):
     page.click("#queue li.failed button:has-text('未整理へ')")
     wait_idle(page)
     check("［未整理へ］で未整理に送られる", len(drive.uploads()) == n + 1 and drive.uploads()[-1]["parents"] == [subs["未整理"]])
+    check("ゴミ箱に入れたフォルダへは送っていない", drive.lost() == [], drive.lost())
     check("送り先は未整理に戻る", selected(page) == "未整理")
 
     # ---- 新しいフォルダ ----
@@ -474,7 +475,7 @@ def scenario_cellular(browser):
 
 
 FAST = {"next/js/config.js": [(r"API_MS: \d+", "API_MS: 1500"), (r"STALL_MS: \d+", "STALL_MS: 1500"), (r"REPLY_MS: \d+", "REPLY_MS: 1500"),
-                             (r"RETRY_MS: \[[^\]]*\]", "RETRY_MS: [300, 300, 300]")]}
+                             (r"ALIVE_MS: \d+", "ALIVE_MS: 0"), (r"RETRY_MS: \[[^\]]*\]", "RETRY_MS: [300, 300, 300]")]}
 PUT_FAIL = """
   (() => { const orig = IDBObjectStore.prototype.put;
     IDBObjectStore.prototype.put = function (v) {
@@ -604,13 +605,43 @@ def scenario_net(browser):
         page.click(".dest:has-text('レシート')")
         shoot_send(page); wait_idle(page)
         old = drive.folder(month_now(), subs["レシート"])
-        drive.files[old]["trashed"] = True            # 月のフォルダだけがドライブで消された
+        out = []
+        for how in ("ゴミ箱", "完全に消す"):
+            if how == "ゴミ箱":
+                drive.trash(old)                       # 月のフォルダだけを、ドライブでゴミ箱に入れた
+            else:
+                del drive.files[old]                   # ゴミ箱からも消した
+            n = len(drive.uploads())
+            shoot_send(page)
+            wait_idle(page, 8000)
+            new = drive.folder(month_now(), subs["レシート"])
+            out.append((how, bool(new and new != old and len(drive.uploads()) == n + 1 and drive.uploads()[-1]["parents"] == [new])))
+            old = new
+        return all(ok for _, ok in out) and not drive.lost(), (out, drive.lost(), states(page))
+    step("月のフォルダがゴミ箱に入れられた・完全に消されたら、作り直して送る（#10）", month)
+    tidy(page)
+
+    def big_trash():
+        # 大きいファイルを分けて送っている途中で、送り先がゴミ箱に入れられた
+        mv = OUT / "pick" / "trash.mp4"
+        mv.parent.mkdir(exist_ok=True)
+        mv.write_bytes(os.urandom(9 * MB))
+        page.click(".dest:has-text('通帳')")
+        drive.abort_chunk_at = 8 * MB
+        page.click("#pickBtn")
+        page.set_input_files("#pickInput", [str(mv)])
+        page.wait_for_function("window.__dcc.outbox.drafts().length === 1 && window.__dcc.outbox.drafts().every(i => !i.saving)", timeout=30000)
         n = len(drive.uploads())
-        shoot_send(page)
-        wait_idle(page, 8000)
-        new = drive.folder(month_now(), subs["レシート"])
-        return new and new != old and len(drive.uploads()) == n + 1 and drive.uploads()[-1]["parents"] == [new], states(page)
-    step("月のフォルダが消されていたら、作り直して送る（#10）", month)
+        page.click("#batchSend")
+        for _ in range(100):                           # 2回目の分が切れたところで、ゴミ箱に入れる
+            if drive.abort_chunk_at is None:
+                break
+            page.wait_for_timeout(20)
+        drive.trash(drive.folder("通帳", root))
+        page.click("#queue li.failed button:has-text('未整理へ')", timeout=8000)
+        wait_idle(page, 20000)
+        return len(drive.uploads()) == n + 1 and drive.uploads()[-1]["parents"] == [subs["未整理"]] and not drive.lost(), drive.lost()
+    step("分けて送る途中で送り先がゴミ箱に入れられたら、［未整理へ］で未整理に届く", big_trash)
     tidy(page)
     page.click(".dest:has-text('未整理')")
 
@@ -676,7 +707,7 @@ def scenario_discard(browser):
     step("「送れませんでした」を［消す］で消せて、つなぎ先を外せるようになる（#11）", discard)
 
     def narrow():
-        drive.files[drive.folder("未整理", drive.folder("データ直行カメラ", "root"))]["trashed"] = True
+        drive.trash(drive.folder("未整理", drive.folder("データ直行カメラ", "root")))
         shoot_send(page)
         page.wait_for_selector("#queue li.failed button:has-text('未整理へ')", timeout=8000)
         page.screenshot(path=str(OUT / "08_failed3.png"))

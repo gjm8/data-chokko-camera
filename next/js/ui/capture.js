@@ -130,7 +130,7 @@ function shootBurst() {
   if (outbox.drafts().length >= CONFIG.MAX_BATCH) { outbox.note(CONFIG.MAX_BATCH + '件までです。［確認する］から送ってください'); return; }
   const it = newShot();
   const c = document.createElement('canvas');
-  if (camera.grabFrame(c, CONFIG.VIEW_W)) Object.assign(it, thumbsOf(c, c.width, c.height));   // 押した瞬間の絵をすぐ出す
+  if (camera.grabFrame(c, CONFIG.THUMB_W)) it.thumb = c.toDataURL('image/jpeg', 0.7);   // 押した瞬間の絵をすぐ出す（一覧の絵は、写真ができてから作る）
   flash();
   it.blobP = startCapture().then((blob) => {
     // 小さい絵を、送る写真そのものから作り直す（一覧で見えるものと送るものを同じにする）

@@ -136,6 +136,15 @@ async function ensureRoot(conn) {
 // 月ごとのフォルダの控え（送り先のフォルダ/名前 → フォルダ）。「フォルダが無い」と言われたら捨てて、次に探し直す・作り直す
 const childCache = new Map();
 function dropChild(folderId) { for (const [k, v] of childCache) if (v === folderId) childCache.delete(k); }
+// 送る前に、フォルダがゴミ箱に入っていないかを確かめる。ゴミ箱に入れたフォルダへ送っても Google は「届いた」と答え、
+// ファイルがゴミ箱の中に入ってしまうため（2026-12-09 本物で確かめた）。親がゴミ箱に入ったときも trashed になる
+const aliveAt = new Map();
+async function needAlive(conn, folderId) {
+  if (Date.now() - (aliveAt.get(folderId) || 0) < CONFIG.ALIVE_MS) return;
+  if (!await alive(conn, folderId)) { gone(folderId); throw new NoFolder(); }
+  aliveAt.set(folderId, Date.now());
+}
+function gone(folderId) { aliveAt.delete(folderId); dropChild(folderId); }
 // この通し番号のファイルが、もう届いていれば、その番号を返す（二重に上げないため。7-3）
 async function findSent(conn, id) {
   const query = `appProperties has { key='dccId' and value='${q(id)}' } and trashed=false`;
@@ -206,9 +215,14 @@ export const gdrive = {
   async ensureChild(conn, folderId, name) {
     const key = folderId + '/' + name;
     if (childCache.has(key)) return { id: childCache.get(key) };
+    await needAlive(conn, folderId);
     let id;
-    try { id = (await findFolder(conn, name, folderId)) || (await makeFolder(conn, name, folderId)); }
-    catch (e) { if (e instanceof ApiError && e.status === 404) throw new NoFolder(); throw e; }
+    try {
+      id = await findFolder(conn, name, folderId);
+      if (id && !await alive(conn, id)) id = null;   // 消した直後は、探すとまだ出てくることがある
+      if (!id) id = await makeFolder(conn, name, folderId);
+    } catch (e) { if (e instanceof ApiError && e.status === 404) { gone(folderId); throw new NoFolder(); } throw e; }
+    aliveAt.set(id, Date.now());
     childCache.set(key, id);
     return { id };
   },
@@ -217,6 +231,8 @@ export const gdrive = {
     const type = meta.type || blob.type || 'application/octet-stream';
     const fileMeta = { name: meta.name, parents: [folderId], mimeType: type, appProperties: { dccId: meta.id } };
     const total = blob.size;
+    try { await needAlive(conn, folderId); }
+    catch (e) { if (e instanceof NoFolder && hooks.session && hooks.setSession) await hooks.setSession(null); throw e; }   // 前の受付は、消されたフォルダ行きなので捨てる
     if (total <= CONFIG.SIMPLE_MAX) {
       const { boundary, body } = multipart(fileMeta, blob, type);
       try {
@@ -225,7 +241,7 @@ export const gdrive = {
         }, { big: true });
         if (hooks.progress) hooks.progress(total, total);
         return { remoteId: r.id };
-      } catch (e) { if (e instanceof ApiError && e.status === 404) { dropChild(folderId); throw new NoFolder(); } throw e; }
+      } catch (e) { if (e instanceof ApiError && e.status === 404) { gone(folderId); throw new NoFolder(); } throw e; }
     }
     // 分けて送る: 前回の受付があれば「どこまで届いたか」を聞いて続きから
     let url = hooks.session && hooks.session.url, offset = 0;
@@ -248,7 +264,7 @@ export const gdrive = {
         headers: { 'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': type, 'X-Upload-Content-Length': String(total) },
         body: JSON.stringify(fileMeta),
       }, { raw: true });
-      if (r.status === 404) { dropChild(folderId); throw new NoFolder(); }
+      if (r.status === 404) { gone(folderId); throw new NoFolder(); }
       if (!r.ok) check(conn, r);
       url = r.headers.get('Location');
       if (!url) throw new OtherError('分けて送る受付ができませんでした');
